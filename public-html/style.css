@@ -71,7 +71,7 @@ header h1 {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 360px);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
 
 @media (max-width: 720px) {
@@ -82,6 +82,9 @@ header h1 {
 }
 
 .panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -91,7 +94,36 @@ header h1 {
 .fields {
   display: grid;
   gap: 14px;
-  margin-bottom: 14px;
+}
+
+/* Pinned to the bottom so both panels end on the same line. */
+.options {
+  display: grid;
+  gap: 14px;
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.note {
+  color: var(--muted);
+}
+
+.logo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.logo-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.9rem;
 }
 
 .field {
@@ -136,7 +168,7 @@ input:focus, textarea:focus, select:focus, button:focus-visible {
   outline-offset: 1px;
 }
 
-button {
+button, .button {
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -145,6 +177,21 @@ button {
   padding: 8px 16px;
   background: var(--accent);
   color: var(--accent-fg);
+}
+
+.button {
+  display: inline-block;
+  flex: none;
+}
+
+button.secondary, .button.secondary {
+  background: transparent;
+  color: var(--fg);
+  border: 1px solid var(--border);
+}
+
+select:disabled {
+  opacity: 0.6;
 }
 
 button:disabled {
@@ -168,6 +215,9 @@ button:disabled {
 
 .code.empty #qr { visibility: hidden; }
 
+/* SVG elements don't get the UA's [hidden] rule in every browser. */
+#qr [hidden] { display: none; }
+
 .placeholder {
   position: absolute;
   inset: 0;
@@ -183,8 +233,9 @@ button:disabled {
 
 .status {
   min-height: 1.45em;
-  margin: 10px 0;
+  margin: 0;
   font-size: 0.85rem;
+  text-align: center;
   color: var(--muted);
 }
 
@@ -193,6 +244,7 @@ button:disabled {
 .actions {
   display: flex;
   gap: 8px;
+  margin-top: auto;
 }
 
 .actions button { flex: 1; }
