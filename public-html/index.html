@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Fast, private QR code generator. Everything runs in your browser.">
+<title>QR Code Generator</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/qrcode-2.0.4.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>QR Code Generator</h1>
+    <p class="tagline">Type, and it's done. Nothing leaves your browser.</p>
+  </header>
+
+  <nav id="types" class="types" aria-label="QR code type"></nav>
+
+  <div class="layout">
+    <section class="panel">
+      <form id="fields" class="fields" autocomplete="off"></form>
+      <label class="field ecc">
+        <span>Error correction</span>
+        <select id="ecc">
+          <option value="L">Low (7%)</option>
+          <option value="M" selected>Medium (15%)</option>
+          <option value="Q">Quartile (25%)</option>
+          <option value="H">High (30%)</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="panel output">
+      <div class="code" id="code">
+        <svg id="qr" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="QR code">
+          <rect id="qr-bg" fill="#fff"/>
+          <path id="qr-modules" fill="#000"/>
+        </svg>
+        <p id="placeholder" class="placeholder">Your QR code appears here.</p>
+      </div>
+      <p id="status" class="status" role="status"></p>
+      <div class="actions">
+        <button type="button" id="download-png" disabled>PNG</button>
+        <button type="button" id="download-svg" disabled>SVG</button>
+        <button type="button" id="copy-png" disabled>Copy</button>
+      </div>
+    </section>
+  </div>
+
+  <footer>Generated client-side. No tracking, no server, no cookies.</footer>
+</main>
+</body>
+</html>
