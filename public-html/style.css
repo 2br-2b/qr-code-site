@@ -8,6 +8,7 @@
   --accent: #6d5dfc;
   --accent-fg: #ffffff;
   --error: #d93c3c;
+  --warning: #a15c00;
   --radius: 14px;
 }
 
@@ -19,6 +20,7 @@
     --muted: #9a9aab;
     --border: #2c2c3a;
     --error: #ff6b6b;
+    --warning: #f0b429;
   }
 }
 
@@ -32,7 +34,7 @@ body {
 }
 
 main {
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
   padding: 32px 20px 24px;
 }
@@ -48,61 +50,125 @@ header h1 {
   color: var(--muted);
 }
 
-.types {
+.chips {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 16px;
 }
 
-.types button {
+.chips button {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 0.9rem;
   border: 1px solid var(--border);
-  background: var(--card);
+  background: transparent;
   color: var(--fg);
 }
 
-.types button[aria-pressed="true"] {
+.chips button[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
 }
 
+/* Underlined tabs flush with the top of the form pane. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: -20px -20px 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs button {
+  border-radius: 0;
+  padding: 14px 12px 12px;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+
+.tabs button[aria-pressed="true"] {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pane[hidden] { display: none; }
+
+.colors {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.color {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+input[type="color"] {
+  height: 40px;
+  padding: 3px;
+  cursor: pointer;
+}
+
+/* One card split into form and code panes; the divider runs the full height. */
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 360px);
-  gap: 16px;
-  align-items: stretch;
-}
-
-@media (max-width: 720px) {
-  .layout { grid-template-columns: 1fr; }
-  /* Keep the code above the on-screen keyboard while typing. */
-  .output { order: -1; }
-  .code { max-width: 260px; margin: 0 auto; }
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .panel {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 18px;
+  padding: 20px;
+}
+
+.output {
+  border-left: 1px solid var(--border);
+}
+
+@media (max-width: 720px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  /* Keep the code above the on-screen keyboard while typing. */
+  .output {
+    order: -1;
+    border-left: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .code { max-width: 260px; margin: 0 auto; }
+  /* One swipeable row of types instead of three wrapped rows. */
+  .types {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
 }
 
 .fields {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
-/* Pinned to the bottom so both panels end on the same line. */
-.options {
-  display: grid;
-  gap: 14px;
-  margin-top: auto;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
+.fields > .field { grid-column: 1 / -1; }
+.fields > .field.half { grid-column: auto; }
+
+@media (max-width: 480px) {
+  .fields > .field.half { grid-column: 1 / -1; }
 }
 
 .note {
@@ -188,6 +254,8 @@ button.secondary, .button.secondary {
   background: transparent;
   color: var(--fg);
   border: 1px solid var(--border);
+  padding: 6px 14px;
+  font-size: 0.9rem;
 }
 
 select:disabled {
@@ -231,6 +299,10 @@ button:disabled {
 
 .code.empty .placeholder { display: grid; }
 
+.panel.output {
+  gap: 8px;
+}
+
 .status {
   min-height: 1.45em;
   margin: 0;
@@ -240,11 +312,11 @@ button:disabled {
 }
 
 .status.error { color: var(--error); }
+.status.warning { color: var(--warning); }
 
 .actions {
   display: flex;
   gap: 8px;
-  margin-top: auto;
 }
 
 .actions button { flex: 1; }

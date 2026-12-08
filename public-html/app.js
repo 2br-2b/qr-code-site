@@ -3,10 +3,12 @@
 // ---------- Form fields ----------
 
 class BaseField {
-  constructor(name, label) {
+  // A half-width field sits beside the next half-width field on wide screens.
+  constructor(name, label, { half = false } = {}) {
     if (new.target === BaseField) throw new TypeError('BaseField is abstract');
     this.name = name;
     this.label = label;
+    this.half = half;
     this.input = null;
   }
 
@@ -17,6 +19,7 @@ class BaseField {
   createElement() {
     const wrapper = document.createElement('label');
     wrapper.className = 'field';
+    wrapper.classList.toggle('half', this.half);
     const caption = document.createElement('span');
     caption.textContent = this.label;
     this.input = this.createInput();
@@ -31,8 +34,8 @@ class BaseField {
 }
 
 class TextField extends BaseField {
-  constructor(name, label, { type = 'text', placeholder = '', inputMode = '' } = {}) {
-    super(name, label);
+  constructor(name, label, { type = 'text', placeholder = '', inputMode = '', half = false } = {}) {
+    super(name, label, { half });
     this.type = type;
     this.placeholder = placeholder;
     this.inputMode = inputMode;
@@ -247,12 +250,12 @@ class ContactQrType extends BaseQrType {
 
   createFields() {
     return [
-      new TextField('firstName', 'First name'),
-      new TextField('lastName', 'Last name'),
-      new TextField('phone', 'Phone', { type: 'tel', inputMode: 'tel' }),
-      new TextField('email', 'Email', { type: 'email', inputMode: 'email' }),
-      new TextField('organization', 'Organization'),
-      new TextField('title', 'Job title'),
+      new TextField('firstName', 'First name', { half: true }),
+      new TextField('lastName', 'Last name', { half: true }),
+      new TextField('phone', 'Phone', { type: 'tel', inputMode: 'tel', half: true }),
+      new TextField('email', 'Email', { type: 'email', inputMode: 'email', half: true }),
+      new TextField('organization', 'Organization', { half: true }),
+      new TextField('title', 'Job title', { half: true }),
       new TextField('website', 'Website', { type: 'url', inputMode: 'url' }),
     ];
   }
@@ -294,10 +297,239 @@ class LocationQrType extends BaseQrType {
   }
 }
 
-// ---------- Rendering ----------
+// ---------- Geometry ----------
 
 const QUIET_ZONE = 4;
+const FINDER_SIZE = 7;
 const PNG_TARGET_SIZE = 1024;
+
+// Keeps path strings short: coordinates never need more than three decimals.
+function formatNumber(value) {
+  return Math.round(value * 1000) / 1000;
+}
+
+// Paths use the nonzero fill rule: shapes wind clockwise, holes counter-clockwise.
+function rectPath(x, y, width, height, clockwise = true) {
+  const [n, w, h] = [formatNumber, formatNumber(width), formatNumber(height)];
+  return clockwise
+    ? `M${n(x)} ${n(y)}h${w}v${h}h${-w}z`
+    : `M${n(x)} ${n(y)}v${h}h${w}v${-h}z`;
+}
+
+// radii: [topLeft, topRight, bottomRight, bottomLeft]
+function roundedRectPath(x, y, width, height, radii, clockwise = true) {
+  const n = formatNumber;
+  const [tl, tr, br, bl] = radii;
+  const arc = (r, sweep, toX, toY) => (r > 0 ? `A${n(r)} ${n(r)} 0 0 ${sweep} ${n(toX)} ${n(toY)}` : `L${n(toX)} ${n(toY)}`);
+  const right = x + width;
+  const bottom = y + height;
+  return clockwise
+    ? `M${n(x + tl)} ${n(y)}H${n(right - tr)}${arc(tr, 1, right, y + tr)}V${n(bottom - br)}${arc(br, 1, right - br, bottom)}`
+      + `H${n(x + bl)}${arc(bl, 1, x, bottom - bl)}V${n(y + tl)}${arc(tl, 1, x + tl, y)}z`
+    : `M${n(x + tl)} ${n(y)}${arc(tl, 0, x, y + tl)}V${n(bottom - bl)}${arc(bl, 0, x + bl, bottom)}`
+      + `H${n(right - br)}${arc(br, 0, right, bottom - br)}V${n(y + tr)}${arc(tr, 0, right - tr, y)}z`;
+}
+
+function circlePath(centreX, centreY, radius, clockwise = true) {
+  const n = formatNumber;
+  const sweep = clockwise ? 1 : 0;
+  return `M${n(centreX - radius)} ${n(centreY)}a${n(radius)} ${n(radius)} 0 1 ${sweep} ${n(radius * 2)} 0`
+    + `a${n(radius)} ${n(radius)} 0 1 ${sweep} ${n(-radius * 2)} 0z`;
+}
+
+class QrMatrix {
+  constructor(qr) {
+    this.qr = qr;
+    this.moduleCount = qr.getModuleCount();
+  }
+
+  isFinder(row, col) {
+    const far = this.moduleCount - FINDER_SIZE;
+    return (row < FINDER_SIZE && (col < FINDER_SIZE || col >= far)) || (row >= far && col < FINDER_SIZE);
+  }
+
+  // Dark modules outside the finder patterns, which finder shapes draw separately.
+  isDataDark(row, col) {
+    const inside = row >= 0 && col >= 0 && row < this.moduleCount && col < this.moduleCount;
+    return inside && this.qr.isDark(row, col) && !this.isFinder(row, col);
+  }
+
+  // Top-left corners of the three finder patterns, in drawing coordinates.
+  getFinderOrigins() {
+    const far = this.moduleCount - FINDER_SIZE + QUIET_ZONE;
+    return [[QUIET_ZONE, QUIET_ZONE], [far, QUIET_ZONE], [QUIET_ZONE, far]];
+  }
+}
+
+// ---------- Module shapes ----------
+
+class BaseModuleShape {
+  constructor(label, isRectilinear) {
+    if (new.target === BaseModuleShape) throw new TypeError('BaseModuleShape is abstract');
+    this.label = label;
+    this.isRectilinear = isRectilinear;
+  }
+
+  buildPath(matrix) {
+    throw new Error('buildPath() not implemented');
+  }
+}
+
+// Draws each horizontal run of dark modules as one shape, which keeps the path short.
+class BaseRunModuleShape extends BaseModuleShape {
+  // Radius of a run's outer corners, in modules.
+  getCornerRadius() {
+    throw new Error('getCornerRadius() not implemented');
+  }
+
+  buildPath(matrix) {
+    const parts = [];
+    for (let row = 0; row < matrix.moduleCount; row++) {
+      let col = 0;
+      while (col < matrix.moduleCount) {
+        if (!matrix.isDataDark(row, col)) { col++; continue; }
+        const start = col;
+        while (matrix.isDataDark(row, col)) col++;
+        parts.push(this.buildRunPath(matrix, row, start, col));
+      }
+    }
+    return parts.join('');
+  }
+
+  buildRunPath(matrix, row, start, end) {
+    const x = start + QUIET_ZONE;
+    const y = row + QUIET_ZONE;
+    const radius = this.getCornerRadius();
+    if (radius === 0) return rectPath(x, y, end - start, 1);
+    // Only corners with no dark module above/below get rounded, so touching modules stay joined.
+    const roundIfOpen = (neighbourRow, neighbourCol) => (matrix.isDataDark(neighbourRow, neighbourCol) ? 0 : radius);
+    return roundedRectPath(x, y, end - start, 1, [
+      roundIfOpen(row - 1, start),
+      roundIfOpen(row - 1, end - 1),
+      roundIfOpen(row + 1, end - 1),
+      roundIfOpen(row + 1, start),
+    ]);
+  }
+}
+
+class SquareModuleShape extends BaseRunModuleShape {
+  constructor() { super('Square', true); }
+
+  getCornerRadius() { return 0; }
+}
+
+class RoundedModuleShape extends BaseRunModuleShape {
+  constructor() { super('Rounded', false); }
+
+  getCornerRadius() { return 0.5; }
+}
+
+class DotModuleShape extends BaseModuleShape {
+  constructor() { super('Dots', false); }
+
+  buildPath(matrix) {
+    const parts = [];
+    for (let row = 0; row < matrix.moduleCount; row++) {
+      for (let col = 0; col < matrix.moduleCount; col++) {
+        if (matrix.isDataDark(row, col)) parts.push(circlePath(col + QUIET_ZONE + 0.5, row + QUIET_ZONE + 0.5, 0.45));
+      }
+    }
+    return parts.join('');
+  }
+}
+
+// ---------- Finder (corner) shapes ----------
+
+class BaseFinderShape {
+  constructor(label, isRectilinear) {
+    if (new.target === BaseFinderShape) throw new TypeError('BaseFinderShape is abstract');
+    this.label = label;
+    this.isRectilinear = isRectilinear;
+  }
+
+  // A 7×7 ring around a 3×3 centre, with its top-left corner at (x, y).
+  buildFinderPath(x, y) {
+    throw new Error('buildFinderPath() not implemented');
+  }
+
+  buildPath(matrix) {
+    return matrix.getFinderOrigins().map(([x, y]) => this.buildFinderPath(x, y)).join('');
+  }
+}
+
+class SquareFinderShape extends BaseFinderShape {
+  constructor() { super('Square', true); }
+
+  buildFinderPath(x, y) {
+    return rectPath(x, y, 7, 7) + rectPath(x + 1, y + 1, 5, 5, false) + rectPath(x + 2, y + 2, 3, 3);
+  }
+}
+
+class RoundedFinderShape extends BaseFinderShape {
+  constructor() { super('Rounded', false); }
+
+  buildFinderPath(x, y) {
+    const corners = (radius) => [radius, radius, radius, radius];
+    return roundedRectPath(x, y, 7, 7, corners(2))
+      + roundedRectPath(x + 1, y + 1, 5, 5, corners(1.2), false)
+      + roundedRectPath(x + 2, y + 2, 3, 3, corners(0.9));
+  }
+}
+
+class CircleFinderShape extends BaseFinderShape {
+  constructor() { super('Circle', false); }
+
+  buildFinderPath(x, y) {
+    const [centreX, centreY] = [x + 3.5, y + 3.5];
+    return circlePath(centreX, centreY, 3.5) + circlePath(centreX, centreY, 2.5, false) + circlePath(centreX, centreY, 1.5);
+  }
+}
+
+// ---------- Style ----------
+
+// Below this contrast ratio against the background, phone cameras start to miss modules.
+const MIN_SCAN_CONTRAST = 3;
+
+function getRelativeLuminance(hexColor) {
+  const channels = [1, 3, 5].map((index) => parseInt(hexColor.slice(index, index + 2), 16) / 255);
+  const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function getContrastRatio(firstColor, secondColor) {
+  const [lighter, darker] = [getRelativeLuminance(firstColor), getRelativeLuminance(secondColor)].sort((a, b) => b - a);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+class QrStyle {
+  constructor({ moduleColor, finderColor, backgroundColor, moduleShape, finderShape }) {
+    this.moduleColor = moduleColor;
+    this.finderColor = finderColor;
+    this.backgroundColor = backgroundColor;
+    this.moduleShape = moduleShape;
+    this.finderShape = finderShape;
+  }
+
+  // Square-only codes stay pixel-sharp; curves need anti-aliasing.
+  getShapeRendering() {
+    return this.moduleShape.isRectilinear && this.finderShape.isRectilinear ? 'crispEdges' : 'auto';
+  }
+
+  findScanWarning() {
+    const background = getRelativeLuminance(this.backgroundColor);
+    const foregrounds = [this.moduleColor, this.finderColor];
+    if (foregrounds.some((color) => getRelativeLuminance(color) > background)) {
+      return "Light-on-dark codes don't scan in some apps.";
+    }
+    if (foregrounds.some((color) => getContrastRatio(color, this.backgroundColor) < MIN_SCAN_CONTRAST)) {
+      return 'Low contrast: this may not scan reliably.';
+    }
+    return '';
+  }
+}
+
+// ---------- Logo ----------
+
 // A logo hides the centre modules, so it needs the highest error correction to stay scannable.
 const LOGO_ERROR_CORRECTION = 'H';
 // Share of the code's width the logo covers; ~5% of the area, well inside level H's 30% budget.
@@ -351,7 +583,7 @@ class LogoOverlay {
     return new Rectangle(centre - width / 2, centre - height / 2, width, height);
   }
 
-  // The white backing behind the image: at least half a module of padding, snapped
+  // The backing behind the image: at least half a module of padding, snapped
   // outward to whole modules so no module is left partly covered.
   computeBackground(symbol) {
     const image = this.computeImage(symbol);
@@ -365,7 +597,7 @@ class LogoOverlay {
   createSvgMarkup(symbol) {
     const background = this.computeBackground(symbol);
     const image = this.computeImage(symbol);
-    return `<rect x="${background.x}" y="${background.y}" width="${background.width}" height="${background.height}" fill="#fff"/>`
+    return `<rect x="${background.x}" y="${background.y}" width="${background.width}" height="${background.height}" fill="${symbol.style.backgroundColor}"/>`
       + `<image href="${this.dataUrl}" x="${image.x}" y="${image.y}" width="${image.width}" height="${image.height}"/>`;
   }
 
@@ -373,56 +605,51 @@ class LogoOverlay {
   draw(context, symbol) {
     const background = this.computeBackground(symbol);
     const image = this.computeImage(symbol);
-    context.fillStyle = '#fff';
+    context.fillStyle = symbol.style.backgroundColor;
     context.fillRect(background.x, background.y, background.width, background.height);
     context.drawImage(this.image, image.x, image.y, image.width, image.height);
   }
 }
 
+// ---------- Symbol ----------
+
 class QrSymbol {
-  constructor(payload, errorCorrection, logo) {
+  constructor(payload, errorCorrection, style, logo) {
     const qr = qrcode(0, errorCorrection);
     qr.addData(payload, 'Byte');
     qr.make();
+    const matrix = new QrMatrix(qr);
+    this.style = style;
     this.logo = logo;
-    this.moduleCount = qr.getModuleCount();
+    this.moduleCount = matrix.moduleCount;
     this.size = this.moduleCount + QUIET_ZONE * 2;
-    this.pathData = QrSymbol.buildPathData(qr, this.moduleCount);
-  }
-
-  // One subpath per horizontal run of dark modules keeps the path short.
-  static buildPathData(qr, moduleCount) {
-    const parts = [];
-    for (let row = 0; row < moduleCount; row++) {
-      let col = 0;
-      while (col < moduleCount) {
-        if (!qr.isDark(row, col)) { col++; continue; }
-        const start = col;
-        while (col < moduleCount && qr.isDark(row, col)) col++;
-        parts.push(`M${start + QUIET_ZONE} ${row + QUIET_ZONE}h${col - start}v1h${start - col}z`);
-      }
-    }
-    return parts.join('');
+    this.modulePath = style.moduleShape.buildPath(matrix);
+    this.finderPath = style.finderShape.buildPath(matrix);
   }
 
   createSvgMarkup() {
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${this.size} ${this.size}" shape-rendering="crispEdges">`
-      + `<rect width="${this.size}" height="${this.size}" fill="#fff"/>`
-      + `<path fill="#000" d="${this.pathData}"/>`
+    const { style, size } = this;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="${style.getShapeRendering()}">`
+      + `<rect width="${size}" height="${size}" fill="${style.backgroundColor}"/>`
+      + `<path fill="${style.moduleColor}" d="${this.modulePath}"/>`
+      + `<path fill="${style.finderColor}" d="${this.finderPath}"/>`
       + (this.logo ? this.logo.createSvgMarkup(this) : '')
       + '</svg>\n';
   }
 
   createPngBlob() {
-    const scale = Math.max(1, Math.ceil(PNG_TARGET_SIZE / this.size));
+    const { style, size } = this;
+    const scale = Math.max(1, Math.ceil(PNG_TARGET_SIZE / size));
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = this.size * scale;
+    canvas.width = canvas.height = size * scale;
     const context = canvas.getContext('2d');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
     context.scale(scale, scale);
-    context.fillStyle = '#000';
-    context.fill(new Path2D(this.pathData));
+    context.fillStyle = style.backgroundColor;
+    context.fillRect(0, 0, size, size);
+    context.fillStyle = style.moduleColor;
+    context.fill(new Path2D(this.modulePath));
+    context.fillStyle = style.finderColor;
+    context.fill(new Path2D(this.finderPath));
     this.logo?.draw(context, this);
     return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   }
@@ -443,17 +670,88 @@ function setRectangleAttributes(element, rectangle) {
   element.setAttribute('height', rectangle.height);
 }
 
+// ---------- Controls ----------
+
+// A row of toggle buttons where exactly one item is selected. Items need a `label`.
+class ChipGroup {
+  constructor(container, items, onSelect) {
+    this.items = items;
+    this.onSelect = onSelect;
+    this.selected = null;
+    this.buttons = new Map();
+    for (const item of items) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = item.label;
+      button.addEventListener('click', () => this.select(item));
+      this.buttons.set(item, button);
+      container.append(button);
+    }
+  }
+
+  select(item) {
+    this.selected = item;
+    for (const [candidate, button] of this.buttons) {
+      button.setAttribute('aria-pressed', String(candidate === item));
+    }
+    this.onSelect(item);
+  }
+}
+
+class TabPane {
+  constructor(element) {
+    this.element = element;
+    this.label = element.dataset.label;
+  }
+}
+
+const DEFAULT_COLORS = { module: '#000000', finder: '#000000', background: '#ffffff' };
+
+class StyleControls {
+  constructor(moduleShapes, finderShapes, onChange) {
+    this.onChange = onChange;
+    this.colorInputs = {
+      module: document.getElementById('color-module'),
+      finder: document.getElementById('color-finder'),
+      background: document.getElementById('color-background'),
+    };
+    this.moduleShapes = new ChipGroup(document.getElementById('module-shapes'), moduleShapes, onChange);
+    this.finderShapes = new ChipGroup(document.getElementById('finder-shapes'), finderShapes, onChange);
+    for (const input of Object.values(this.colorInputs)) input.addEventListener('input', onChange);
+    document.getElementById('style-reset').addEventListener('click', () => this.reset());
+  }
+
+  reset() {
+    for (const [key, input] of Object.entries(this.colorInputs)) input.value = DEFAULT_COLORS[key];
+    this.moduleShapes.select(this.moduleShapes.items[0]);
+    this.finderShapes.select(this.finderShapes.items[0]);
+  }
+
+  readStyle() {
+    return new QrStyle({
+      moduleColor: this.colorInputs.module.value,
+      finderColor: this.colorInputs.finder.value,
+      backgroundColor: this.colorInputs.background.value,
+      moduleShape: this.moduleShapes.selected,
+      finderShape: this.finderShapes.selected,
+    });
+  }
+}
+
 // ---------- App ----------
 
 class QrApp {
-  constructor(types) {
+  constructor({ types, moduleShapes, finderShapes }) {
     this.types = types;
+    this.moduleShapes = moduleShapes;
+    this.finderShapes = finderShapes;
     this.activeType = null;
     this.symbol = null;
     this.logo = null;
     this.chosenErrorCorrection = null;
     this.renderQueued = false;
     this.elements = {
+      tabs: document.getElementById('tabs'),
       types: document.getElementById('types'),
       fields: document.getElementById('fields'),
       ecc: document.getElementById('ecc'),
@@ -465,6 +763,7 @@ class QrApp {
       svg: document.getElementById('qr'),
       background: document.getElementById('qr-bg'),
       modules: document.getElementById('qr-modules'),
+      finders: document.getElementById('qr-finders'),
       logoBackground: document.getElementById('qr-logo-bg'),
       logoImage: document.getElementById('qr-logo'),
       status: document.getElementById('status'),
@@ -476,21 +775,12 @@ class QrApp {
 
   start() {
     qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
-    this.createTypeButtons();
+    this.styleControls = new StyleControls(this.moduleShapes, this.finderShapes, () => this.queueRender());
+    this.styleControls.reset();
+    const panes = [...document.querySelectorAll('[data-pane]')].map((element) => new TabPane(element));
+    new ChipGroup(this.elements.tabs, panes, (pane) => this.showPane(panes, pane)).select(panes[0]);
+    new ChipGroup(this.elements.types, this.types, (type) => this.selectType(type)).select(this.types[0]);
     this.bindEvents();
-    this.selectType(this.types[0]);
-  }
-
-  createTypeButtons() {
-    this.typeButtons = new Map();
-    for (const type of this.types) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = type.label;
-      button.addEventListener('click', () => this.selectType(type));
-      this.typeButtons.set(type, button);
-      this.elements.types.append(button);
-    }
   }
 
   bindEvents() {
@@ -505,11 +795,12 @@ class QrApp {
     copyPng.addEventListener('click', () => this.copyPng());
   }
 
+  showPane(panes, shown) {
+    for (const pane of panes) pane.element.hidden = pane !== shown;
+  }
+
   selectType(type) {
     this.activeType = type;
-    for (const [candidate, button] of this.typeButtons) {
-      button.setAttribute('aria-pressed', String(candidate === type));
-    }
     this.elements.fields.replaceChildren(...type.getElements());
     type.fields[0].input.focus();
     this.render();
@@ -521,8 +812,7 @@ class QrApp {
       this.setLogo(await LogoOverlay.loadFile(file), file.name);
     } catch {
       this.setLogo(null, '');
-      this.elements.status.textContent = "That file couldn't be read as an image.";
-      this.elements.status.classList.add('error');
+      this.setStatus("That file couldn't be read as an image.", 'error');
     }
   }
 
@@ -553,35 +843,55 @@ class QrApp {
   }
 
   render() {
+    if (!this.activeType) return;
     const payload = this.activeType.createPayload();
     this.symbol = null;
     if (!payload) {
-      this.showSymbol(null, '');
+      this.showSymbol(null);
+      this.setStatus('');
       return;
     }
+    const style = this.styleControls.readStyle();
     try {
-      this.symbol = new QrSymbol(payload, this.elements.ecc.value, this.logo);
-      this.showSymbol(this.symbol, `${this.symbol.moduleCount}×${this.symbol.moduleCount} modules · ${new TextEncoder().encode(payload).length} bytes`);
+      this.symbol = new QrSymbol(payload, this.elements.ecc.value, style, this.logo);
     } catch (error) {
       const advice = this.logo ? 'Shorten it or remove the logo.' : 'Shorten it or lower error correction.';
-      this.showSymbol(null, `Too much data for a QR code. ${advice}`, true);
+      this.showSymbol(null);
+      this.setStatus(`Too much data for a QR code. ${advice}`, 'error');
+      return;
     }
+    this.showSymbol(this.symbol);
+    const warning = style.findScanWarning();
+    const size = `${this.symbol.moduleCount}×${this.symbol.moduleCount} modules · ${new TextEncoder().encode(payload).length} bytes`;
+    this.setStatus(warning || size, warning ? 'warning' : '');
   }
 
-  showSymbol(symbol, message, isError = false) {
-    const { code, svg, background, modules, logoBackground, logoImage, status, downloadPng, downloadSvg, copyPng } = this.elements;
-    code.classList.toggle('empty', !symbol);
+  setStatus(message, kind = '') {
+    const { status } = this.elements;
     status.textContent = message;
-    status.classList.toggle('error', isError);
+    status.classList.toggle('error', kind === 'error');
+    status.classList.toggle('warning', kind === 'warning');
+  }
+
+  showSymbol(symbol) {
+    const { code, svg, background, modules, finders, logoBackground, logoImage, downloadPng, downloadSvg, copyPng } = this.elements;
+    code.classList.toggle('empty', !symbol);
     for (const button of [downloadPng, downloadSvg, copyPng]) button.disabled = !symbol;
     if (!symbol) return;
-    svg.setAttribute('viewBox', `0 0 ${symbol.size} ${symbol.size}`);
-    background.setAttribute('width', symbol.size);
-    background.setAttribute('height', symbol.size);
-    modules.setAttribute('d', symbol.pathData);
+    const { style, size } = symbol;
+    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+    svg.setAttribute('shape-rendering', style.getShapeRendering());
+    background.setAttribute('width', size);
+    background.setAttribute('height', size);
+    background.setAttribute('fill', style.backgroundColor);
+    modules.setAttribute('d', symbol.modulePath);
+    modules.setAttribute('fill', style.moduleColor);
+    finders.setAttribute('d', symbol.finderPath);
+    finders.setAttribute('fill', style.finderColor);
     logoBackground.toggleAttribute('hidden', !symbol.logo);
     logoImage.toggleAttribute('hidden', !symbol.logo);
     if (!symbol.logo) return;
+    logoBackground.setAttribute('fill', style.backgroundColor);
     setRectangleAttributes(logoBackground, symbol.logo.computeBackground(symbol));
     setRectangleAttributes(logoImage, symbol.logo.computeImage(symbol));
   }
@@ -606,13 +916,17 @@ class QrApp {
   }
 }
 
-new QrApp([
-  new UrlQrType(),
-  new TextQrType(),
-  new WifiQrType(),
-  new EmailQrType(),
-  new PhoneQrType(),
-  new SmsQrType(),
-  new ContactQrType(),
-  new LocationQrType(),
-]).start();
+new QrApp({
+  types: [
+    new UrlQrType(),
+    new TextQrType(),
+    new WifiQrType(),
+    new EmailQrType(),
+    new PhoneQrType(),
+    new SmsQrType(),
+    new ContactQrType(),
+    new LocationQrType(),
+  ],
+  moduleShapes: [new SquareModuleShape(), new RoundedModuleShape(), new DotModuleShape()],
+  finderShapes: [new SquareFinderShape(), new RoundedFinderShape(), new CircleFinderShape()],
+}).start();

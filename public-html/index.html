@@ -18,12 +18,40 @@
     <p class="tagline">Type, and it's done. Nothing leaves your browser.</p>
   </header>
 
-  <nav id="types" class="types" aria-label="QR code type"></nav>
-
   <div class="layout">
-    <section class="panel">
-      <form id="fields" class="fields" autocomplete="off"></form>
-      <div class="options">
+    <section class="panel input">
+      <nav id="tabs" class="tabs" aria-label="Settings"></nav>
+
+      <div class="pane" data-pane data-label="Content">
+        <nav id="types" class="chips types" aria-label="QR code type"></nav>
+        <form id="fields" class="fields" autocomplete="off"></form>
+      </div>
+
+      <div class="pane" data-pane data-label="Style" hidden>
+        <div class="field">
+          <span>Colors</span>
+          <div class="colors">
+            <label class="color"><input type="color" id="color-module"><small>Dots</small></label>
+            <label class="color"><input type="color" id="color-finder"><small>Corners</small></label>
+            <label class="color"><input type="color" id="color-background"><small>Background</small></label>
+          </div>
+        </div>
+        <div class="field">
+          <span>Dot shape</span>
+          <div id="module-shapes" class="chips"></div>
+        </div>
+        <div class="field">
+          <span>Corner shape</span>
+          <div id="finder-shapes" class="chips"></div>
+        </div>
+        <div class="field">
+          <span>Logo</span>
+          <div class="logo-row">
+            <label class="button secondary">Upload image<input type="file" id="logo-input" accept="image/*" hidden></label>
+            <span id="logo-name" class="logo-name">None</span>
+            <button type="button" id="logo-remove" class="secondary" hidden>Remove</button>
+          </div>
+        </div>
         <label class="field">
           <span>Error correction</span>
           <select id="ecc">
@@ -34,13 +62,8 @@
           </select>
           <small id="ecc-note" class="note" hidden>Locked to High while a logo is set.</small>
         </label>
-        <div class="field">
-          <span>Logo</span>
-          <div class="logo-row">
-            <label class="button secondary">Upload image<input type="file" id="logo-input" accept="image/*" hidden></label>
-            <span id="logo-name" class="logo-name">None</span>
-            <button type="button" id="logo-remove" class="secondary" hidden>Remove</button>
-          </div>
+        <div>
+          <button type="button" id="style-reset" class="secondary">Reset style</button>
         </div>
       </div>
     </section>
@@ -50,6 +73,7 @@
         <svg id="qr" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="QR code">
           <rect id="qr-bg" fill="#fff"/>
           <path id="qr-modules" fill="#000"/>
+          <path id="qr-finders" fill="#000"/>
           <rect id="qr-logo-bg" fill="#fff" hidden/>
           <image id="qr-logo" hidden/>
         </svg>
