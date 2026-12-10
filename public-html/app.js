@@ -320,12 +320,25 @@ class LocationQrType extends BaseQrType {
 
 // ---------- Colors ----------
 
-// Accepts "#abc", "abc", "#aabbcc" or "aabbcc"; returns lowercase "#aabbcc", or null.
-function normalizeHex(text) {
-  const match = /^#?([\da-f]{3}|[\da-f]{6})$/i.exec(text.trim());
-  if (!match) return null;
-  const digits = match[1].length === 3 ? [...match[1]].map((digit) => digit + digit).join('') : match[1];
-  return `#${digits.toLowerCase()}`;
+// Accepts "#abc" or "#aabbcc" (the "#" is optional), plus "#abcd" or "#aabbccdd" when allowAlpha.
+// Returns lowercase "#aabbcc", or "#aabbccdd" when not fully opaque; null when invalid.
+function normalizeHex(text, { allowAlpha = false } = {}) {
+  const match = /^#?([\da-f]+)$/i.exec(text.trim());
+  const lengths = allowAlpha ? [3, 4, 6, 8] : [3, 6];
+  if (!match || !lengths.includes(match[1].length)) return null;
+  const digits = match[1].length <= 4 ? [...match[1]].map((digit) => digit + digit).join('') : match[1];
+  const hex = `#${digits.toLowerCase()}`;
+  return hex.endsWith('ff') && hex.length === 9 ? hex.slice(0, 7) : hex;
+}
+
+// "#rrggbbaa" → { color: "#rrggbb", alpha: 0–1 }.
+function splitAlpha(hex) {
+  return { color: hex.slice(0, 7), alpha: hex.length === 9 ? parseInt(hex.slice(7), 16) / 255 : 1 };
+}
+
+function withAlpha(color, alpha) {
+  const byte = Math.round(alpha * 255);
+  return byte === 255 ? color : `${color}${byte.toString(16).padStart(2, '0')}`;
 }
 
 function hexToRgb(hex) {
@@ -964,7 +977,7 @@ class RadialGradientFill extends BaseGradientFill {
 }
 
 // The logo stretched (cropped to cover) across the code, seen only through the dark modules,
-// recoloured just enough to scan. Its transparent parts show the paint's start colour.
+// recoloured just enough to scan. Its see-through parts show the paint's start colour (the backdrop).
 class ImageFill extends BaseFill {
   constructor() { super('image', 'Image'); }
 
@@ -1035,6 +1048,8 @@ const LOGO_ERROR_CORRECTION = 'H';
 // Uploads are downscaled once so exports stay small and redraws stay fast.
 const LOGO_MAX_PIXELS = 512;
 const LOGO_SAMPLE_PIXELS = 24;
+// Alpha below this counts as see-through; anti-aliased edges of opaque images stay above it.
+const OPAQUE_ALPHA = 250;
 // How far the suggested background moves from the image's average colour towards white.
 const SUGGESTED_BACKGROUND_TINT = 0.88;
 // Recoloured images are cached per colour pair; a colour-picker drag would otherwise grow this without bound.
@@ -1057,6 +1072,7 @@ class LogoOverlay {
     this.palette = palette;
     this.adjustedRenders = new Map();
     this.sample = this.drawCover(LOGO_SAMPLE_PIXELS, null).getContext('2d').getImageData(0, 0, LOGO_SAMPLE_PIXELS, LOGO_SAMPLE_PIXELS).data;
+    this.hasTransparency = this.sample.some((value, index) => index % 4 === 3 && value < OPAQUE_ALPHA);
   }
 
   getHref(preview) {
@@ -1240,12 +1256,6 @@ class SquareLogoBacking extends BaseRectLogoBacking {
   getCornerRadius() { return 0; }
 }
 
-class RoundedLogoBacking extends BaseRectLogoBacking {
-  constructor() { super('rounded', 'Rounded'); }
-
-  getCornerRadius() { return 1.5; }
-}
-
 class CircleLogoBacking extends BaseLogoBacking {
   constructor() { super('circle', 'Circle'); }
 
@@ -1284,7 +1294,7 @@ class LogoPlacement {
   constructor(logo, moduleCount, style) {
     this.logo = logo;
     this.backing = style.logoBacking;
-    this.plateColor = style.backgroundColor ?? LOGO_PLATE_FALLBACK_COLOR;
+    this.platePaint = style.background.isVisible ? style.background : new BackgroundPaint(LOGO_PLATE_FALLBACK_COLOR);
     const span = (moduleCount * style.logoSize) / 100;
     const aspect = logo.image.naturalWidth / logo.image.naturalHeight;
     const width = aspect >= 1 ? span : span * aspect;
@@ -1301,16 +1311,13 @@ class LogoPlacement {
   createSvgMarkup(preview) {
     const { image } = this;
     const n = formatNumber;
-    const plate = this.platePath ? `<path fill="${this.plateColor}" d="${this.platePath}"/>` : '';
+    const plate = this.platePath ? this.platePaint.createSvgPath(this.platePath) : '';
     return `${plate}<image href="${this.logo.getHref(preview)}" x="${n(image.x)}" y="${n(image.y)}" width="${n(image.width)}" height="${n(image.height)}"/>`;
   }
 
   draw(context) {
     const { image } = this;
-    if (this.platePath) {
-      context.fillStyle = this.plateColor;
-      context.fill(new Path2D(this.platePath));
-    }
+    if (this.platePath) this.platePaint.fill(context, this.platePath);
     context.drawImage(this.logo.image, image.x, image.y, image.width, image.height);
   }
 }
@@ -1333,12 +1340,13 @@ class BaseLogoUse {
     throw new Error('paintsDots not implemented');
   }
 
-  // backgroundColor: the colour the code sits on (white when transparent); darkness: 0–1.
-  createDotPaint(paint, logo, backgroundColor, darkness) {
+  // backgroundColor: the opaque colour the code appears on (see-through parts judged on white);
+  // backdropColor: shows through the image's own see-through parts; darkness: 0–1.
+  createDotPaint(paint, logo, { backgroundColor, backdropColor, darkness }) {
     throw new Error('createDotPaint() not implemented');
   }
 
-  // Settings to apply when this use is picked or an image is uploaded under it.
+  // Settings to apply when an image is uploaded under this use.
   createStyleChanges(logo) {
     return {};
   }
@@ -1361,12 +1369,12 @@ class FillLogoUse extends BaseLogoUse {
 
   get paintsDots() { return true; }
 
-  createDotPaint(paint, logo, backgroundColor, darkness) {
-    return new Paint(IMAGE_FILL, paint.startColor, paint.endColor, paint.angle, new ContrastAdjustedImage(logo, backgroundColor, darkness));
+  createDotPaint(paint, logo, { backgroundColor, backdropColor, darkness }) {
+    return new Paint(IMAGE_FILL, backdropColor, backdropColor, 0, new ContrastAdjustedImage(logo, backgroundColor, darkness));
   }
 
   createStyleChanges(logo) {
-    return { background: logo.suggestBackground(), transparent: false };
+    return { background: logo.suggestBackground() };
   }
 }
 
@@ -1511,17 +1519,48 @@ class LabelAboveFrame extends BaseLabelFrame {
 // radius × (1 − 1/√2) ≈ 0.29 × radius in from the corner along the diagonal.
 const MAX_BACKGROUND_RADIUS_PER_MARGIN = 3.4;
 
+// The code's background: one colour with an opacity (0 is fully transparent).
+class BackgroundPaint {
+  constructor(hex) {
+    const { color, alpha } = splitAlpha(hex);
+    this.color = color;
+    this.alpha = alpha;
+  }
+
+  get isVisible() { return this.alpha > 0; }
+
+  get isOpaque() { return this.alpha === 1; }
+
+  // What a scanner sees when see-through parts sit on white paper or a white screen.
+  getEffectiveColor() {
+    const white = 255 * (1 - this.alpha);
+    return rgbToHex(hexToRgb(this.color).map((channel) => channel * this.alpha + white));
+  }
+
+  createSvgPath(path) {
+    const opacity = this.isOpaque ? '' : ` fill-opacity="${formatNumber(this.alpha)}"`;
+    return `<path fill="${this.color}"${opacity} d="${path}"/>`;
+  }
+
+  fill(context, path) {
+    context.save();
+    context.globalAlpha = this.alpha;
+    context.fillStyle = this.color;
+    context.fill(new Path2D(path));
+    context.restore();
+  }
+}
+
 class QrStyle {
   constructor({
-    dotPaint, cornerFramePaint, cornerCenterPaint, backgroundColor,
+    dotPaint, cornerFramePaint, cornerCenterPaint, background,
     dotShape, cornerFrameShape, cornerCenterShape, margin, roundness,
     frame, frameLabel, frameColor, logoSize, logoPadding, logoBacking,
   }) {
     this.dotPaint = dotPaint;
     this.cornerFramePaint = cornerFramePaint;
     this.cornerCenterPaint = cornerCenterPaint;
-    // null means transparent.
-    this.backgroundColor = backgroundColor;
+    this.background = background;
     this.dotShape = dotShape;
     this.cornerFrameShape = cornerFrameShape;
     this.cornerCenterShape = cornerCenterShape;
@@ -1550,9 +1589,9 @@ class QrStyle {
     return [...new Set(colors)];
   }
 
-  // A transparent code is judged as if placed on white.
+  // A see-through code is judged as if placed on white.
   getEffectiveBackground() {
-    return this.backgroundColor ?? '#ffffff';
+    return this.background.getEffectiveColor();
   }
 
   getPaints() {
@@ -1616,7 +1655,7 @@ class QrSymbol {
       return `<path fill="${svgPaint.paint}" d="${layer.path}"/>`;
     });
     const defsMarkup = defs.join('');
-    const background = style.backgroundColor ? `<path fill="${style.backgroundColor}" d="${this.buildBackgroundPath()}"/>` : '';
+    const background = style.background.isVisible ? style.background.createSvgPath(this.buildBackgroundPath()) : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n(layout.width)} ${n(layout.height)}">`
       + (defsMarkup ? `<defs>${defsMarkup}</defs>` : '')
       + style.frame.createSvgMarkup(this)
@@ -1638,10 +1677,7 @@ class QrSymbol {
     context.scale(scale, scale);
     style.frame.draw(context, this);
     context.translate(layout.qrX + style.margin, layout.qrY + style.margin);
-    if (style.backgroundColor) {
-      context.fillStyle = style.backgroundColor;
-      context.fill(new Path2D(this.buildBackgroundPath()));
-    }
+    if (style.background.isVisible) style.background.fill(context, this.buildBackgroundPath());
     for (const layer of this.layers) {
       context.fillStyle = layer.paint.createCanvasPaint(context, this.paintBox);
       context.fill(new Path2D(layer.path));
@@ -1884,11 +1920,18 @@ class TextControl extends BaseControl {
 }
 
 // Swatch (opens the shared picker) plus a hex box for typing or pasting exact colours.
+// allowAlpha adds opacity: values may be "#rrggbbaa". suggestsLogoColors offers the logo's colours in the picker.
 class ColorControl extends BaseControl {
-  constructor(key, label, defaultValue, picker) {
+  constructor(key, label, defaultValue, picker, { allowAlpha = false, suggestsLogoColors = true } = {}) {
     super(key, label, defaultValue);
     this.picker = picker;
+    this.allowAlpha = allowAlpha;
+    this.suggestsLogoColors = suggestsLogoColors;
     this.value = defaultValue;
+  }
+
+  normalize(text) {
+    return normalizeHex(text, { allowAlpha: this.allowAlpha });
   }
 
   createContent() {
@@ -1902,11 +1945,11 @@ class ColorControl extends BaseControl {
     this.hexInput = document.createElement('input');
     this.hexInput.type = 'text';
     this.hexInput.className = 'hex';
-    this.hexInput.maxLength = 7;
+    this.hexInput.maxLength = this.allowAlpha ? 9 : 7;
     this.hexInput.spellcheck = false;
     this.hexInput.setAttribute('aria-label', `${this.label} hex color`);
     this.hexInput.addEventListener('input', () => {
-      const hex = normalizeHex(this.hexInput.value);
+      const hex = this.normalize(this.hexInput.value);
       this.hexInput.classList.toggle('invalid', !hex);
       if (hex) this.applyColor(hex, { updateHexInput: false });
     });
@@ -1920,8 +1963,9 @@ class ColorControl extends BaseControl {
   }
 
   setValue(value, { updateHexInput = true } = {}) {
-    this.value = normalizeHex(value) ?? this.defaultValue;
-    this.swatch.style.backgroundColor = this.value;
+    this.value = this.normalize(value) ?? this.defaultValue;
+    // An inset shadow paints the colour over the swatch's checkerboard, so opacity shows.
+    this.swatch.style.boxShadow = `inset 0 0 0 100px ${this.value}`;
     if (updateHexInput) {
       this.hexInput.value = this.value;
       this.hexInput.classList.remove('invalid');
@@ -1942,6 +1986,8 @@ class ColorPicker {
     this.control = null;
     this.anchor = null;
     this.color = new HsvColor(0, 0, 0);
+    this.alpha = 1;
+    this.suggestionColors = [];
     this.element = document.createElement('div');
     this.element.className = 'picker';
     this.element.hidden = true;
@@ -1955,7 +2001,24 @@ class ColorPicker {
     this.hue.className = 'picker-hue';
     Object.assign(this.hue, { min: 0, max: 359, step: 1 });
     this.hue.setAttribute('aria-label', 'Hue');
-    this.element.append(this.area, this.hue);
+    this.alphaInput = document.createElement('input');
+    this.alphaInput.type = 'range';
+    this.alphaInput.className = 'picker-alpha';
+    Object.assign(this.alphaInput, { min: 0, max: 100, step: 1 });
+    this.alphaInput.setAttribute('aria-label', 'Opacity');
+    this.suggestions = document.createElement('div');
+    this.suggestions.className = 'picker-suggestions';
+    this.suggestions.hidden = true;
+    const suggestionsLabel = document.createElement('span');
+    suggestionsLabel.textContent = 'From your logo';
+    this.suggestionRow = document.createElement('div');
+    this.suggestionRow.className = 'chips';
+    this.suggestions.append(suggestionsLabel, this.suggestionRow);
+    this.suggestionButtons = new SwatchButtonRow(this.suggestionRow, (hex) => {
+      this.color = HsvColor.fromHex(hex);
+      this.apply();
+    });
+    this.element.append(this.area, this.hue, this.alphaInput, this.suggestions);
     if ('EyeDropper' in window) this.element.append(this.createEyedropperButton());
     document.body.append(this.element);
     this.bindEvents();
@@ -1997,6 +2060,10 @@ class ColorPicker {
       this.color.hue = Number(this.hue.value);
       this.apply();
     });
+    this.alphaInput.addEventListener('input', () => {
+      this.alpha = Number(this.alphaInput.value) / 100;
+      this.apply();
+    });
     document.addEventListener('pointerdown', (event) => {
       if (!this.element.hidden && !this.element.contains(event.target) && !this.anchor.contains(event.target)) this.close();
     });
@@ -2012,6 +2079,8 @@ class ColorPicker {
     }
     this.control = control;
     this.anchor = anchor;
+    this.alphaInput.hidden = !control.allowAlpha;
+    this.updateSuggestionsVisibility();
     this.syncFrom(control);
     this.element.hidden = false;
     const bounds = anchor.getBoundingClientRect();
@@ -2024,10 +2093,22 @@ class ColorPicker {
     this.element.hidden = true;
   }
 
+  setSuggestions(colors) {
+    this.suggestionColors = colors;
+    this.suggestionButtons.show(colors.map((color) => ({ label: '', swatches: [color], value: color })));
+    this.updateSuggestionsVisibility();
+  }
+
+  updateSuggestionsVisibility() {
+    this.suggestions.hidden = !this.suggestionColors.length || !this.control?.suggestsLogoColors;
+  }
+
   // Keeps the picker in step when the open control changes some other way (hex box, preset).
   syncFrom(control) {
     if (control !== this.control) return;
-    const next = HsvColor.fromHex(control.getValue());
+    const { color, alpha } = splitAlpha(control.getValue());
+    this.alpha = alpha;
+    const next = HsvColor.fromHex(color);
     // Greys have no hue of their own; keep the slider where the user left it.
     if (next.saturation === 0 || next.value === 0) next.hue = this.color.hue;
     this.color = next;
@@ -2036,7 +2117,7 @@ class ColorPicker {
 
   apply() {
     this.render();
-    this.control.setValue(this.color.toHex());
+    this.control.setValue(withAlpha(this.color.toHex(), this.control.allowAlpha ? this.alpha : 1));
     this.control.notify();
   }
 
@@ -2046,6 +2127,10 @@ class ColorPicker {
     this.thumb.style.top = `${(1 - this.color.value) * 100}%`;
     this.thumb.style.backgroundColor = this.color.toHex();
     this.hue.value = Math.round(this.color.hue);
+    this.alphaInput.value = Math.round(this.alpha * 100);
+    const hex = this.color.toHex();
+    this.alphaInput.style.setProperty('--picker-color', hex);
+    this.alphaInput.style.setProperty('--picker-color-clear', `${hex}00`);
   }
 }
 
@@ -2080,7 +2165,7 @@ class ControlSection {
 class StyleSettings {
   constructor(sections, rules, onChange) {
     this.rules = rules;
-    this.hasLogo = false;
+    this.logo = null;
     this.controls = new Map();
     for (const section of sections) {
       const container = document.getElementById(section.containerId);
@@ -2118,8 +2203,12 @@ class StyleSettings {
     this.applyRules();
   }
 
-  setHasLogo(hasLogo) {
-    this.hasLogo = hasLogo;
+  get hasLogo() {
+    return Boolean(this.logo);
+  }
+
+  setLogo(logo) {
+    this.logo = logo;
     this.applyRules();
   }
 
@@ -2201,10 +2290,11 @@ const DRAG_MAX_PIXELS = 2048;
 // ---------- App ----------
 
 class QrApp {
-  constructor({ types, sections, rules }) {
+  constructor({ types, sections, rules, picker }) {
     this.types = types;
     this.sections = sections;
     this.rules = rules;
+    this.picker = picker;
     this.activeType = null;
     this.symbol = null;
     this.logo = null;
@@ -2215,8 +2305,6 @@ class QrApp {
       tabs: document.getElementById('tabs'),
       types: document.getElementById('types'),
       fields: document.getElementById('fields'),
-      logoColors: document.getElementById('logo-colors'),
-      logoSwatches: document.getElementById('logo-swatches'),
       swapColors: document.getElementById('swap-colors'),
       contrast: document.getElementById('contrast'),
       eccNote: document.getElementById('ecc-note'),
@@ -2236,8 +2324,7 @@ class QrApp {
 
   start() {
     qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
-    this.settings = new StyleSettings(this.sections, this.rules, (control) => this.onStyleChange(control));
-    this.logoSwatches = new SwatchButtonRow(this.elements.logoSwatches, (state) => this.applyStyle(state));
+    this.settings = new StyleSettings(this.sections, this.rules, () => this.onStyleChange());
     this.dragExport = new DragExport(this.elements.code, this.elements.dragImage, {
       getSymbol: () => this.symbol,
       getFilename: () => this.getFilename('png'),
@@ -2277,20 +2364,14 @@ class QrApp {
     this.onStyleChange();
   }
 
-  onStyleChange(control) {
-    if (control === this.settings.getControl('logoUse')) this.applyLogoUseStyle();
+  onStyleChange() {
     this.updateErrorCorrectionLock();
-    this.updateLogoColors();
     this.queueRender();
   }
 
+  // Only on upload: switching how the image is used keeps the colours the user has.
   applyLogoUseStyle() {
     if (this.logo) this.settings.setState(this.settings.getSelected('logoUse').createStyleChanges(this.logo));
-  }
-
-  // Logo colour suggestions are for the dots, so they go away while the image paints them.
-  updateLogoColors() {
-    this.elements.logoColors.hidden = !this.logo?.palette.length || isImageInDots(this.settings);
   }
 
   // Non-null only while the logo is drawn in the middle of the code.
@@ -2314,8 +2395,15 @@ class QrApp {
   // Dot and background colours trade places; corners that matched the dots follow them.
   swapColors() {
     const { dots, background, cornerFrame, cornerCenter } = this.settings.getState();
-    const followDots = (color) => (color === dots ? background : color);
-    this.applyStyle({ dots: background, background: dots, cornerFrame: followDots(cornerFrame), cornerCenter: followDots(cornerCenter) });
+    // The background keeps its opacity; dots are always opaque.
+    const { color: backgroundColor, alpha } = splitAlpha(background);
+    const followDots = (color) => (color === dots ? backgroundColor : color);
+    this.applyStyle({
+      dots: backgroundColor,
+      background: withAlpha(dots, alpha),
+      cornerFrame: followDots(cornerFrame),
+      cornerCenter: followDots(cornerCenter),
+    });
   }
 
   async loadLogo(file) {
@@ -2332,29 +2420,31 @@ class QrApp {
   }
 
   setLogo(logo, name) {
-    const { logoInput, logoName, logoRemove, logoHint, logoColors } = this.elements;
+    const { logoInput, logoName, logoRemove, logoHint } = this.elements;
     this.logo?.release();
     this.logo = logo;
     logoInput.value = '';
     logoName.textContent = logo ? name : 'None';
     logoRemove.hidden = !logo;
     logoHint.hidden = Boolean(logo);
-    this.settings.setHasLogo(Boolean(logo));
+    this.settings.setLogo(logo);
     this.applyLogoUseStyle();
     this.updateErrorCorrectionLock();
-    if (logo) {
-      this.logoSwatches.show(logo.palette.map((color) => ({ label: '', swatches: [color], value: { dots: color } })));
-    }
-    this.updateLogoColors();
+    this.picker.setSuggestions(logo?.palette ?? []);
     this.render();
   }
 
   readStyle() {
     const settings = this.settings;
     const basePaint = new Paint(settings.getSelected('fill'), settings.get('dots'), settings.get('dotsEnd'), settings.get('angle'));
-    const backgroundColor = settings.get('transparent') ? null : settings.get('background');
+    const background = new BackgroundPaint(settings.get('background'));
     const dotPaint = this.logo
-      ? settings.getSelected('logoUse').createDotPaint(basePaint, this.logo, backgroundColor ?? '#ffffff', settings.get('logoDarken') / 100)
+      ? settings.getSelected('logoUse').createDotPaint(basePaint, this.logo, {
+        backgroundColor: background.getEffectiveColor(),
+        // The dot colour shows through the image's see-through parts, so it carries over between uses.
+        backdropColor: settings.get('dots'),
+        darkness: settings.get('logoDarken') / 100,
+      })
       : basePaint;
     // The corner colour settings are hidden while a logo is set, so corners follow the dots then.
     const linked = settings.get('linkCorners') || Boolean(this.logo);
@@ -2363,7 +2453,7 @@ class QrApp {
       dotPaint,
       cornerFramePaint: linked ? dotPaint : new Paint(solid, settings.get('cornerFrame')),
       cornerCenterPaint: linked ? dotPaint : new Paint(solid, settings.get('cornerCenter')),
-      backgroundColor,
+      background,
       dotShape: settings.getSelected('dotShape'),
       cornerFrameShape: settings.getSelected('cornerFrameShape'),
       cornerCenterShape: settings.getSelected('cornerCenterShape'),
@@ -2432,7 +2522,7 @@ class QrApp {
     const { contrast } = this.elements;
     const ratio = style.getMinContrast();
     const grade = ContrastGrade.find(ratio);
-    const basis = style.backgroundColor ? '' : ' (on white)';
+    const basis = style.background.isOpaque ? '' : ' (on white)';
     contrast.textContent = `Contrast ${ratio.toFixed(1)}:1${basis} · ${grade.label}`;
     contrast.classList.toggle('warning', grade.isWarning);
   }
@@ -2447,7 +2537,7 @@ class QrApp {
   showSymbol(symbol) {
     const { code, preview, downloadPng, downloadSvg, copyPng } = this.elements;
     code.classList.toggle('empty', !symbol);
-    code.classList.toggle('transparent', Boolean(symbol && !symbol.style.backgroundColor));
+    code.classList.toggle('transparent', Boolean(symbol && !symbol.style.background.isOpaque));
     for (const button of [downloadPng, downloadSvg, copyPng]) button.disabled = !symbol;
     // Safe: the markup is built only from numbers, normalized hex colours, escaped label text
     // and URLs this page created; the CSP also blocks any script.
@@ -2484,6 +2574,7 @@ const picker = new ColorPicker();
 const choice = (id, label) => new ChoiceOption(id, label);
 
 new QrApp({
+  picker,
   types: [
     new UrlQrType(),
     new TextQrType(),
@@ -2497,13 +2588,13 @@ new QrApp({
   sections: [
     new ControlSection('section-colors', [
       new ColorControl('dots', 'Dots', '#000000', picker),
-      new ColorControl('background', 'Background', '#ffffff', picker),
+      // Logo colours on the background would hide the logo against it.
+      new ColorControl('background', 'Background', '#ffffff', picker, { allowAlpha: true, suggestsLogoColors: false }),
       new ColorControl('cornerFrame', 'Corner frame', '#000000', picker),
       new ColorControl('cornerCenter', 'Corner center', '#000000', picker),
     ]),
     new ControlSection('section-color-options', [
       new ToggleControl('linkCorners', 'Corners match dots', true),
-      new ToggleControl('transparent', 'Transparent background', false),
     ]),
     new ControlSection('section-fill', [
       new ChoiceControl('fill', 'Dot fill', [new SolidFill(), new LinearGradientFill(), new RadialGradientFill()], 'solid'),
@@ -2529,7 +2620,7 @@ new QrApp({
       new RangeControl('logoDarken', 'Darken image', { min: 0, max: 90, step: 5, defaultValue: 0, unit: '%' }),
       new RangeControl('logoSize', 'Size', { min: 10, max: 30, step: 1, defaultValue: 22, unit: '%' }),
       new ChoiceControl('logoBacking', 'Backing', [
-        new SquareLogoBacking(), new RoundedLogoBacking(), new CircleLogoBacking(), new NoLogoBacking(),
+        new SquareLogoBacking(), new CircleLogoBacking(), new NoLogoBacking(),
       ], 'square'),
       new RangeControl('logoPadding', 'Padding', { min: 0, max: 2, step: 0.25, defaultValue: 0.5, unit: ' modules' }),
     ]),
@@ -2549,14 +2640,14 @@ new QrApp({
   ],
   rules: [
     // Hidden, not reset: the values come back if the image stops painting the dots.
-    new ShowWhenRule(['dots', 'fill'], (settings) => !isImageInDots(settings)),
+    new ShowWhenRule(['dots'], (settings) => !isImageInDots(settings) || settings.logo.hasTransparency),
+    new ShowWhenRule(['fill'], (settings) => !isImageInDots(settings)),
     new ShowWhenRule(['dotsEnd'], (settings) => !isImageInDots(settings) && settings.getSelected('fill').hasEndColor),
     new ShowWhenRule(['angle'], (settings) => !isImageInDots(settings) && settings.getSelected('fill').hasAngle),
     new EnableWhenRule(['cornerFrame', 'cornerCenter'], (settings) => !settings.get('linkCorners')),
     // Hidden, not reset, so the corner colours come back when the logo is removed.
     new ShowWhenRule(['linkCorners', 'cornerFrame', 'cornerCenter'], (settings) => !settings.hasLogo),
     new ShowWhenRule(['logoDarken'], isImageInDots),
-    new EnableWhenRule(['background'], (settings) => !settings.get('transparent')),
     new ShowWhenRule(['frameLabel'], (settings) => settings.getSelected('frame').hasLabel),
     new ShowWhenRule(['frameColor'], (settings) => settings.getSelected('frame').isVisible),
     new ShowWhenRule(['logoUse'], (settings) => settings.hasLogo),

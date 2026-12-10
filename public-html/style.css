@@ -2,6 +2,7 @@
 [hidden] { display: none !important; }
 
 :root {
+  --checkerboard: repeating-conic-gradient(#d8d8e0 0 25%, #fff 0 50%) 0 0 / 12px 12px;
   color-scheme: light dark;
   --bg: #f4f4f8;
   --card: #ffffff;
@@ -149,7 +150,8 @@ header h1 {
 }
 
 .group-body > * { align-self: stretch; }
-.group-body > button { align-self: flex-start; }
+.group-body > button,
+.pane > button { align-self: flex-start; }
 
 .control-grid {
   display: grid;
@@ -181,6 +183,7 @@ header h1 {
   gap: 8px;
 }
 
+/* The checkerboard shows through see-through colours, painted on top from JS. */
 .swatch {
   flex: none;
   width: 42px;
@@ -188,6 +191,7 @@ header h1 {
   padding: 0;
   border-radius: 10px;
   border: 1px solid var(--border);
+  background: var(--checkerboard);
 }
 
 .hex {
@@ -235,16 +239,28 @@ header h1 {
 }
 
 /* Specific enough to beat the generic input[type="range"] rule below. */
-.picker input.picker-hue {
+.picker input.picker-hue,
+.picker input.picker-alpha {
   appearance: none;
   height: 14px;
   padding: 0;
   border: 0;
   border-radius: 999px;
+}
+
+.picker input.picker-hue {
   background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
 }
 
-.picker input.picker-hue::-webkit-slider-thumb {
+/* Fades from clear to the picked colour (set from JS) over a checkerboard. */
+.picker input.picker-alpha {
+  background:
+    linear-gradient(to right, var(--picker-color-clear, transparent), var(--picker-color, #000)),
+    var(--checkerboard);
+}
+
+.picker input.picker-hue::-webkit-slider-thumb,
+.picker input.picker-alpha::-webkit-slider-thumb {
   appearance: none;
   width: 18px;
   height: 18px;
@@ -254,13 +270,21 @@ header h1 {
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
 }
 
-.picker input.picker-hue::-moz-range-thumb {
+.picker input.picker-hue::-moz-range-thumb,
+.picker input.picker-alpha::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border: 2px solid #fff;
   border-radius: 50%;
   background: transparent;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
+}
+
+.picker-suggestions {
+  display: grid;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
 }
 
 .swatch-chip {
@@ -276,7 +300,7 @@ header h1 {
   border: 1px solid rgb(127 127 127 / 0.4);
 }
 
-#logo-swatches .swatch-chip { padding: 6px; }
+.picker-suggestions .swatch-chip { padding: 6px; }
 
 input[type="range"] {
   padding: 0;
@@ -463,7 +487,7 @@ button:disabled {
 }
 
 .code.transparent {
-  background: repeating-conic-gradient(#d8d8e0 0 25%, #fff 0 50%) 0 0 / 16px 16px;
+  background: var(--checkerboard);
 }
 
 .preview svg {

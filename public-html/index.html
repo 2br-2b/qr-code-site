@@ -27,42 +27,29 @@
         <form id="fields" class="fields" autocomplete="off"></form>
       </div>
 
-      <div class="pane" data-pane data-label="Style" hidden>
-        <details class="group">
-          <summary>Logo</summary>
-          <div class="group-body">
-            <div class="field">
-              <span>Image</span>
-              <div class="logo-row">
-                <label class="button secondary">Upload image<input type="file" id="logo-input" accept="image/*" hidden></label>
-                <span id="logo-name" class="logo-name">None</span>
-                <button type="button" id="logo-remove" class="secondary" hidden>Remove</button>
-              </div>
-            </div>
-            <p id="logo-hint" class="note">Upload an image to put it in the middle of the code, or to show it through the dots.</p>
-            <div id="section-logo" class="control-stack"></div>
-            <div id="logo-colors" class="field" hidden>
-              <span>Use a logo color for the dots</span>
-              <div id="logo-swatches" class="chips"></div>
-            </div>
+      <div class="pane" data-pane data-label="Logo" hidden>
+        <div class="field">
+          <span>Image</span>
+          <div class="logo-row">
+            <label class="button secondary">Upload image<input type="file" id="logo-input" accept="image/*" hidden></label>
+            <span id="logo-name" class="logo-name">None</span>
+            <button type="button" id="logo-remove" class="secondary" hidden>Remove</button>
           </div>
-        </details>
-        <details class="group">
-          <summary>Shapes</summary>
-          <div class="group-body">
-            <div id="section-shapes" class="control-stack"></div>
-          </div>
-        </details>
-        <details class="group">
-          <summary>Colors</summary>
-          <div class="group-body">
-            <div id="section-colors" class="control-grid"></div>
-            <div id="section-color-options" class="option-row"></div>
-            <button type="button" id="swap-colors" class="secondary">Swap dots and background</button>
-            <div id="section-fill" class="control-grid"></div>
-            <p id="contrast" class="contrast"></p>
-          </div>
-        </details>
+        </div>
+        <p id="logo-hint" class="note">Upload an image to put it in the middle of the code, or to show it through the dots.</p>
+        <div id="section-logo" class="control-stack"></div>
+      </div>
+
+      <div class="pane" data-pane data-label="Colors" hidden>
+        <div id="section-colors" class="control-grid"></div>
+        <div id="section-color-options" class="option-row"></div>
+        <button type="button" id="swap-colors" class="secondary">Swap dots and background</button>
+        <div id="section-fill" class="control-grid"></div>
+        <p id="contrast" class="contrast"></p>
+      </div>
+
+      <div class="pane" data-pane data-label="Shapes" hidden>
+        <div id="section-shapes" class="control-stack"></div>
       </div>
 
       <div class="pane" data-pane data-label="Export" hidden>
