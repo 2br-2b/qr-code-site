@@ -1,3 +1,6 @@
+/* Components set their own display, which beats the UA [hidden] rule; one global rule keeps hiding reliable. */
+[hidden] { display: none !important; }
+
 :root {
   color-scheme: light dark;
   --bg: #f4f4f8;
@@ -100,26 +103,195 @@ header h1 {
   gap: 16px;
 }
 
-.pane[hidden] { display: none; }
 
-.colors {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+/* Collapsible headed groups inside a tab, separated by a rule so related settings read as one block. */
+.group + .group {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
 }
 
-.color {
-  display: grid;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-input[type="color"] {
-  height: 40px;
-  padding: 3px;
+.group > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
+  user-select: none;
+  list-style: none;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
+
+.group > summary::-webkit-details-marker { display: none; }
+
+.group > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+.group[open] > summary::before { transform: rotate(45deg); }
+
+.group > summary:hover { color: var(--fg); }
+
+.group-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  padding-top: 14px;
+}
+
+.group-body > * { align-self: stretch; }
+.group-body > button { align-self: flex-start; }
+
+.control-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* Chip rows take the full width; colours and sliders pair up. */
+.control-grid > .field:has(.chips) { grid-column: 1 / -1; }
+
+.control-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.option-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+}
+
+
+.field.disabled { opacity: 0.45; }
+
+.color-input {
+  display: flex;
+  gap: 8px;
+}
+
+.swatch {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.hex {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-transform: lowercase;
+}
+
+.hex.invalid { border-color: var(--error); }
+
+.picker {
+  position: absolute;
+  z-index: 10;
+  display: grid;
+  gap: 10px;
+  width: 232px;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
+}
+
+
+/* Saturation runs left to right, brightness top to bottom, over the hue set from JS. */
+.picker-area {
+  position: relative;
+  height: 150px;
+  border-radius: 8px;
+  background-image:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, transparent);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.picker-thumb {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
+  pointer-events: none;
+}
+
+/* Specific enough to beat the generic input[type="range"] rule below. */
+.picker input.picker-hue {
+  appearance: none;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+
+.picker input.picker-hue::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
+}
+
+.picker input.picker-hue::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4);
+}
+
+.swatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgb(127 127 127 / 0.4);
+}
+
+#logo-swatches .swatch-chip { padding: 6px; }
+
+input[type="range"] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+.contrast {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.contrast.warning { color: var(--warning); }
 
 /* One card split into form and code panes; the divider runs the full height. */
 .layout {
@@ -150,8 +322,8 @@ input[type="color"] {
     border-bottom: 1px solid var(--border);
   }
   .code { max-width: 260px; margin: 0 auto; }
-  /* One swipeable row of types instead of three wrapped rows. */
-  .types {
+  /* One swipeable row of types (and of tabs) instead of wrapped rows. */
+  .types, .tabs {
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
@@ -219,6 +391,15 @@ input, textarea, select {
   padding: 10px 12px;
 }
 
+::placeholder {
+  color: #a3a3b0;
+  opacity: 1;
+}
+
+@media (prefers-color-scheme: dark) {
+  ::placeholder { color: #5f5f70; }
+}
+
 input[type="checkbox"] {
   width: auto;
   accent-color: var(--accent);
@@ -269,22 +450,37 @@ button:disabled {
 
 .code {
   position: relative;
+  width: 100%;
+  cursor: grab;
+}
+
+/* The empty state keeps the square so the pane doesn't jump when the first code appears. */
+.code.empty {
   aspect-ratio: 1;
   border-radius: 10px;
-  overflow: hidden;
   background: #fff;
+  cursor: default;
 }
 
-#qr {
+.code.transparent {
+  background: repeating-conic-gradient(#d8d8e0 0 25%, #fff 0 50%) 0 0 / 16px 16px;
+}
+
+.preview svg {
   display: block;
   width: 100%;
-  height: 100%;
+  height: auto;
 }
 
-.code.empty #qr { visibility: hidden; }
+/* An invisible PNG copy laid over the SVG so the browser's native image drag works. */
+.drag-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
 
-/* SVG elements don't get the UA's [hidden] rule in every browser. */
-#qr [hidden] { display: none; }
 
 .placeholder {
   position: absolute;
@@ -320,6 +516,13 @@ button:disabled {
 }
 
 .actions button { flex: 1; }
+
+.hint {
+  margin: 0;
+  font-size: 0.8rem;
+  text-align: center;
+  color: var(--muted);
+}
 
 footer {
   margin-top: 24px;

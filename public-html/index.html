@@ -28,55 +28,59 @@
       </div>
 
       <div class="pane" data-pane data-label="Style" hidden>
-        <div class="field">
-          <span>Colors</span>
-          <div class="colors">
-            <label class="color"><input type="color" id="color-module"><small>Dots</small></label>
-            <label class="color"><input type="color" id="color-finder"><small>Corners</small></label>
-            <label class="color"><input type="color" id="color-background"><small>Background</small></label>
+        <details class="group">
+          <summary>Logo</summary>
+          <div class="group-body">
+            <div class="field">
+              <span>Image</span>
+              <div class="logo-row">
+                <label class="button secondary">Upload image<input type="file" id="logo-input" accept="image/*" hidden></label>
+                <span id="logo-name" class="logo-name">None</span>
+                <button type="button" id="logo-remove" class="secondary" hidden>Remove</button>
+              </div>
+            </div>
+            <p id="logo-hint" class="note">Upload an image to put it in the middle of the code, or to show it through the dots.</p>
+            <div id="section-logo" class="control-stack"></div>
+            <div id="logo-colors" class="field" hidden>
+              <span>Use a logo color for the dots</span>
+              <div id="logo-swatches" class="chips"></div>
+            </div>
           </div>
-        </div>
-        <div class="field">
-          <span>Dot shape</span>
-          <div id="module-shapes" class="chips"></div>
-        </div>
-        <div class="field">
-          <span>Corner shape</span>
-          <div id="finder-shapes" class="chips"></div>
-        </div>
-        <div class="field">
-          <span>Logo</span>
-          <div class="logo-row">
-            <label class="button secondary">Upload image<input type="file" id="logo-input" accept="image/*" hidden></label>
-            <span id="logo-name" class="logo-name">None</span>
-            <button type="button" id="logo-remove" class="secondary" hidden>Remove</button>
+        </details>
+        <details class="group">
+          <summary>Shapes</summary>
+          <div class="group-body">
+            <div id="section-shapes" class="control-stack"></div>
           </div>
-        </div>
-        <label class="field">
-          <span>Error correction</span>
-          <select id="ecc">
-            <option value="L">Low (7%)</option>
-            <option value="M" selected>Medium (15%)</option>
-            <option value="Q">Quartile (25%)</option>
-            <option value="H">High (30%)</option>
-          </select>
-          <small id="ecc-note" class="note" hidden>Locked to High while a logo is set.</small>
-        </label>
-        <div>
-          <button type="button" id="style-reset" class="secondary">Reset style</button>
-        </div>
+        </details>
+        <details class="group">
+          <summary>Colors</summary>
+          <div class="group-body">
+            <div id="section-colors" class="control-grid"></div>
+            <div id="section-color-options" class="option-row"></div>
+            <button type="button" id="swap-colors" class="secondary">Swap dots and background</button>
+            <div id="section-fill" class="control-grid"></div>
+            <p id="contrast" class="contrast"></p>
+          </div>
+        </details>
+      </div>
+
+      <div class="pane" data-pane data-label="Export" hidden>
+        <div id="section-export" class="control-stack"></div>
+        <small id="ecc-note" class="note" hidden>Error correction is locked to High while a logo is set.</small>
+        <details class="group">
+          <summary>Frame</summary>
+          <div class="group-body">
+            <div id="section-frame" class="control-stack"></div>
+          </div>
+        </details>
       </div>
     </section>
 
     <section class="panel output">
-      <div class="code" id="code">
-        <svg id="qr" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="QR code">
-          <rect id="qr-bg" fill="#fff"/>
-          <path id="qr-modules" fill="#000"/>
-          <path id="qr-finders" fill="#000"/>
-          <rect id="qr-logo-bg" fill="#fff" hidden/>
-          <image id="qr-logo" hidden/>
-        </svg>
+      <div class="code empty" id="code" title="Drag the code into another app or onto your desktop">
+        <div id="preview" class="preview" role="img" aria-label="QR code"></div>
+        <img id="drag-image" class="drag-image" alt="QR code" draggable="true" hidden>
         <p id="placeholder" class="placeholder">Your QR code appears here.</p>
       </div>
       <p id="status" class="status" role="status"></p>
@@ -85,6 +89,7 @@
         <button type="button" id="download-svg" disabled>SVG</button>
         <button type="button" id="copy-png" disabled>Copy</button>
       </div>
+      <p class="hint">Tip: drag the code straight into another app.</p>
     </section>
   </div>
 
