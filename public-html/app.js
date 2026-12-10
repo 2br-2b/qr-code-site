@@ -875,6 +875,21 @@ class BaseFill {
     return 'Low contrast: this may not scan reliably.';
   }
 
+  // A scan problem particular to this fill, beyond contrast; empty when there is none.
+  getScanWarning(paint) {
+    return '';
+  }
+
+  // Like getScanWarning, for the corner squares, which scanners use to find the code.
+  getCornerScanWarning(paint) {
+    return '';
+  }
+
+  // Shown when nothing more specific is wrong, for fills whose scannability the checks can't vouch for.
+  getTestReminder() {
+    return '';
+  }
+
   // Returns { defs, paint }: markup for <defs> and the value for a fill attribute.
   // preview: true for the live page, where images may use short-lived blob URLs.
   createSvgPaint(id, box, paint, preview) {
@@ -979,7 +994,7 @@ class RadialGradientFill extends BaseGradientFill {
 // The logo stretched (cropped to cover) across the code, seen only through the dark modules,
 // recoloured just enough to scan. Its see-through parts show the paint's start colour (the backdrop).
 class ImageFill extends BaseFill {
-  constructor() { super('image', 'Image'); }
+  constructor(id = 'image', label = 'Image') { super(id, label); }
 
   // Every sampled pixel, as drawn.
   getColors(paint) { return paint.image.sampleColors(paint.startColor); }
@@ -989,11 +1004,17 @@ class ImageFill extends BaseFill {
     const ratios = paint.image.sampleColors(paint.startColor)
       .map((color) => getContrastRatio(color, background))
       .sort((a, b) => a - b);
-    return ratios[Math.floor(ratios.length * IMAGE_CONTRAST_PERCENTILE)];
+    // An image with nothing opaque draws nothing to scan.
+    return ratios[Math.floor(ratios.length * IMAGE_CONTRAST_PERCENTILE)] ?? 1;
   }
 
   getLowContrastWarning() {
     return 'Parts of the image are close to the background color, so it may not scan. Higher error correction helps.';
+  }
+
+  // The checks sample the image coarsely; fine detail and busy images can still defeat a phone camera.
+  getTestReminder() {
+    return 'Codes made from an image may not scan well. Test it with a few phones before using it.';
   }
 
   createSvgPaint(id, box, paint) {
@@ -1014,6 +1035,47 @@ class ImageFill extends BaseFill {
   }
 }
 
+// One small copy of the image per dark module, so the image itself is the dot.
+// Its see-through parts show the background, so a silhouette keeps its outline.
+class StampFill extends ImageFill {
+  constructor() { super('stamp', 'Stamp'); }
+
+  createSvgPaint(id, box, paint) {
+    return {
+      defs: `<pattern id="${id}" patternUnits="userSpaceOnUse" width="1" height="1">`
+        + `<image href="${paint.image.getDataUrl(paint.startColor)}" width="1" height="1" preserveAspectRatio="none"/></pattern>`,
+      paint: `url(#${id})`,
+    };
+  }
+
+  // Module coordinates put each module on a whole unit, so a one-unit tile lands one stamp per module.
+  createCanvasPaint(context, box, paint) {
+    const source = paint.image.getCanvas(paint.startColor);
+    const pattern = context.createPattern(source, 'repeat');
+    pattern.setTransform(new DOMMatrix().scale(1 / source.width, 1 / source.height));
+    return pattern;
+  }
+
+  getScanWarning(paint) {
+    const coverage = paint.image.getCoverage();
+    if (coverage >= MIN_STAMP_COVERAGE) return '';
+    return `The image fills only ${Math.round(coverage * 100)}% of each dot, so the code may not scan. Bold shapes that fill their square work best.`;
+  }
+
+  getCornerScanWarning(paint) {
+    if (paint.image.getCoverage() >= MIN_STAMP_CORNER_COVERAGE) return '';
+    return "The corner squares are made of see-through stamps, so scanners may not find the code. Images that fill their whole square work best.";
+  }
+}
+
+// Scanners judge a module by how dark it looks; with much less ink than this it can read as light.
+// A heart covering 39% still decoded in testing; a small dot covering under 1% did not.
+const MIN_STAMP_COVERAGE = 0.35;
+// Corners need nearly solid stamps: in testing, a heart, a circle logo and a wide logo all failed there,
+// while a full-square image scanned.
+const MIN_STAMP_CORNER_COVERAGE = 0.9;
+const STAMP_FILL = new StampFill();
+
 // Share of the image's pixels allowed to fall below the scan contrast before warning.
 const IMAGE_CONTRAST_PERCENTILE = 0.05;
 // Above MIN_SCAN_CONTRAST, leaving headroom for print, glare and cheap cameras.
@@ -1021,7 +1083,7 @@ const IMAGE_FILL_CONTRAST = 4.5;
 const IMAGE_FILL = new ImageFill();
 
 class Paint {
-  // image: a ContrastAdjustedImage, used by ImageFill.
+  // image: a ContrastAdjustedImage, used by image fills; startColor may be null for them (see-through stays see-through).
   constructor(fill, startColor, endColor = startColor, angle = 0, image = null) {
     this.fill = fill;
     this.startColor = startColor;
@@ -1035,6 +1097,12 @@ class Paint {
   getContrast(background) { return this.fill.getContrast(this, background); }
 
   getLowContrastWarning() { return this.fill.getLowContrastWarning(); }
+
+  getScanWarning() { return this.fill.getScanWarning(this); }
+
+  getCornerScanWarning() { return this.fill.getCornerScanWarning(this); }
+
+  getTestReminder() { return this.fill.getTestReminder(); }
 
   createSvgPaint(id, box, preview) { return this.fill.createSvgPaint(id, box, this, preview); }
 
@@ -1055,13 +1123,42 @@ const SUGGESTED_BACKGROUND_TINT = 0.88;
 // Recoloured images are cached per colour pair; a colour-picker drag would otherwise grow this without bound.
 const ADJUSTED_IMAGE_CACHE_SIZE = 6;
 
-// Where an image of the given size lands when scaled to cover the box, centred and cropped.
-function computeCoverRect(imageWidth, imageHeight, box) {
-  const scale = Math.max(box.width / imageWidth, box.height / imageHeight);
-  const width = imageWidth * scale;
-  const height = imageHeight * scale;
-  return new Rectangle(box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height);
+// How an image is scaled into a square box, centred.
+class BaseImageFit {
+  constructor(id) {
+    if (new.target === BaseImageFit) throw new TypeError('BaseImageFit is abstract');
+    this.id = id;
+  }
+
+  // Given the scales that fit each side exactly, the one to use.
+  chooseScale(widthScale, heightScale) {
+    throw new Error('chooseScale() not implemented');
+  }
+
+  computeRect(imageWidth, imageHeight, box) {
+    const scale = this.chooseScale(box.width / imageWidth, box.height / imageHeight);
+    const width = imageWidth * scale;
+    const height = imageHeight * scale;
+    return new Rectangle(box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height);
+  }
 }
+
+// Fills the box, cropping the overflow.
+class CoverImageFit extends BaseImageFit {
+  constructor() { super('cover'); }
+
+  chooseScale(widthScale, heightScale) { return Math.max(widthScale, heightScale); }
+}
+
+// Shows the whole image, leaving the rest of the box clear.
+class ContainImageFit extends BaseImageFit {
+  constructor() { super('contain'); }
+
+  chooseScale(widthScale, heightScale) { return Math.min(widthScale, heightScale); }
+}
+
+const COVER_FIT = new CoverImageFit();
+const CONTAIN_FIT = new ContainImageFit();
 const LOGO_PLATE_FALLBACK_COLOR = '#ffffff';
 
 class LogoOverlay {
@@ -1071,7 +1168,8 @@ class LogoOverlay {
     this.image = image;
     this.palette = palette;
     this.adjustedRenders = new Map();
-    this.sample = this.drawCover(LOGO_SAMPLE_PIXELS, null).getContext('2d').getImageData(0, 0, LOGO_SAMPLE_PIXELS, LOGO_SAMPLE_PIXELS).data;
+    this.samples = new Map();
+    this.sample = this.getSample(COVER_FIT);
     this.hasTransparency = this.sample.some((value, index) => index % 4 === 3 && value < OPAQUE_ALPHA);
   }
 
@@ -1079,8 +1177,8 @@ class LogoOverlay {
     return preview ? this.previewUrl : this.dataUrl;
   }
 
-  // A square canvas with the image covering it, over `underColor` (null leaves it transparent).
-  drawCover(size, underColor) {
+  // A square canvas with the image placed by `fit`, over `underColor` (null leaves it transparent).
+  drawFitted(size, underColor, fit) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -1088,9 +1186,26 @@ class LogoOverlay {
       context.fillStyle = underColor;
       context.fillRect(0, 0, size, size);
     }
-    const cover = computeCoverRect(this.image.naturalWidth, this.image.naturalHeight, new Rectangle(0, 0, size, size));
-    context.drawImage(this.image, cover.x, cover.y, cover.width, cover.height);
+    const rect = fit.computeRect(this.image.naturalWidth, this.image.naturalHeight, new Rectangle(0, 0, size, size));
+    context.drawImage(this.image, rect.x, rect.y, rect.width, rect.height);
     return canvas;
+  }
+
+  // A small RGBA sample of the image as `fit` places it, for judging colours and coverage cheaply.
+  getSample(fit) {
+    if (!this.samples.has(fit)) {
+      const context = this.drawFitted(LOGO_SAMPLE_PIXELS, null, fit).getContext('2d');
+      this.samples.set(fit, context.getImageData(0, 0, LOGO_SAMPLE_PIXELS, LOGO_SAMPLE_PIXELS).data);
+    }
+    return this.samples.get(fit);
+  }
+
+  // How much of the square `fit` leaves the image covering, 0–1, counting partial transparency.
+  getCoverage(fit) {
+    const sample = this.getSample(fit);
+    let total = 0;
+    for (let index = 3; index < sample.length; index += 4) total += sample[index] / 255;
+    return total / (sample.length / 4);
   }
 
   // A light tint of the image's average colour: dark-on-light codes scan everywhere.
@@ -1106,13 +1221,17 @@ class LogoOverlay {
     return rgbToHex(average.map((channel) => channel * (1 - SUGGESTED_BACKGROUND_TINT) + 255 * SUGGESTED_BACKGROUND_TINT));
   }
 
-  // The sampled pixels as they appear in the code: composited over `underColor`.
-  sampleColors(underColor) {
-    const under = hexToRgb(underColor);
+  // The sampled pixels as they appear in the code: composited over `underColor`,
+  // or with null, only the opaque pixels (the see-through ones show the background instead).
+  sampleColors(underColor, fit = COVER_FIT) {
+    const sample = this.getSample(fit);
+    const under = underColor && hexToRgb(underColor);
     const colors = [];
-    for (let index = 0; index < this.sample.length; index += 4) {
-      const alpha = this.sample[index + 3] / 255;
-      colors.push(rgbToHex([0, 1, 2].map((channel) => this.sample[index + channel] * alpha + under[channel] * (1 - alpha))));
+    for (let index = 0; index < sample.length; index += 4) {
+      const alpha = sample[index + 3] / 255;
+      if (!under && sample[index + 3] < OPAQUE_ALPHA) continue;
+      const blend = (channel) => (under ? sample[index + channel] * alpha + under[channel] * (1 - alpha) : sample[index + channel]);
+      colors.push(rgbToHex([0, 1, 2].map(blend)));
     }
     return colors;
   }
@@ -1149,12 +1268,13 @@ class LogoOverlay {
   }
 }
 
-// The logo as drawn inside the dots: over the dot colour, darkened by choice (0–1),
+// The logo as drawn in the dots: placed by `fit`, over the dot colour, darkened by choice (0–1),
 // then recoloured against one background.
 class ContrastAdjustedImage {
-  constructor(logo, backgroundColor, darkness) {
+  constructor(logo, backgroundColor, darkness, fit = COVER_FIT) {
     this.logo = logo;
     this.backgroundColor = backgroundColor;
+    this.fit = fit;
     this.brightness = 1 - darkness;
     this.adjuster = new ContrastAdjuster(backgroundColor, IMAGE_FILL_CONTRAST);
   }
@@ -1171,7 +1291,7 @@ class ContrastAdjustedImage {
 
   getRender(underColor) {
     const cache = this.logo.adjustedRenders;
-    const key = `${underColor}|${this.backgroundColor}|${this.brightness}`;
+    const key = `${underColor}|${this.backgroundColor}|${this.brightness}|${this.fit.id}`;
     if (!cache.has(key)) {
       if (cache.size >= ADJUSTED_IMAGE_CACHE_SIZE) cache.delete(cache.keys().next().value);
       cache.set(key, { canvas: this.createCanvas(underColor), dataUrl: null });
@@ -1180,7 +1300,7 @@ class ContrastAdjustedImage {
   }
 
   createCanvas(underColor) {
-    const canvas = this.logo.drawCover(LOGO_MAX_PIXELS, underColor);
+    const canvas = this.logo.drawFitted(LOGO_MAX_PIXELS, underColor, this.fit);
     const context = canvas.getContext('2d', { willReadFrequently: true });
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
     const { data } = pixels;
@@ -1195,7 +1315,11 @@ class ContrastAdjustedImage {
   }
 
   sampleColors(underColor) {
-    return this.logo.sampleColors(underColor).map((color) => rgbToHex(this.recolor(hexToRgb(color))));
+    return this.logo.sampleColors(underColor, this.fit).map((color) => rgbToHex(this.recolor(hexToRgb(color))));
+  }
+
+  getCoverage() {
+    return this.logo.getCoverage(this.fit);
   }
 
   // Darkening scales light, not sRGB values, so mid-tones and shadows fade evenly.
@@ -1340,6 +1464,26 @@ class BaseLogoUse {
     throw new Error('paintsDots not implemented');
   }
 
+  // Whether the image is recoloured to scan, which the darken slider adjusts.
+  get recolorsImage() {
+    return false;
+  }
+
+  // Whether the dot colour shows through the image's see-through parts, keeping the dot colour setting useful.
+  get showsDotColorThroughImage() {
+    return false;
+  }
+
+  // Whether the image decides the dot and corner shapes, making the shape settings moot.
+  get replacesShapes() {
+    return false;
+  }
+
+  // chosen: { dot, cornerFrame, cornerCenter } from the Shapes tab; returns the same keys.
+  createShapes(chosen) {
+    return chosen;
+  }
+
   // backgroundColor: the opaque colour the code appears on (see-through parts judged on white);
   // backdropColor: shows through the image's own see-through parts; darkness: 0–1.
   createDotPaint(paint, logo, { backgroundColor, backdropColor, darkness }) {
@@ -1369,6 +1513,10 @@ class FillLogoUse extends BaseLogoUse {
 
   get paintsDots() { return true; }
 
+  get recolorsImage() { return true; }
+
+  get showsDotColorThroughImage() { return true; }
+
   createDotPaint(paint, logo, { backgroundColor, backdropColor, darkness }) {
     return new Paint(IMAGE_FILL, backdropColor, backdropColor, 0, new ContrastAdjustedImage(logo, backgroundColor, darkness));
   }
@@ -1378,8 +1526,47 @@ class FillLogoUse extends BaseLogoUse {
   }
 }
 
+// Each dark module, corners included, is a small copy of the image.
+class StampLogoUse extends BaseLogoUse {
+  constructor() { super('stamp', 'As the dots'); }
+
+  get placesImage() { return false; }
+
+  get paintsDots() { return true; }
+
+  get recolorsImage() { return true; }
+
+  get replacesShapes() { return true; }
+
+  // Whole squares on the module grid, so every module, corners included, gets one full stamp.
+  createShapes() {
+    return STAMP_SHAPES;
+  }
+
+  createDotPaint(paint, logo, { backgroundColor, darkness }) {
+    return new Paint(STAMP_FILL, null, null, 0, new ContrastAdjustedImage(logo, backgroundColor, darkness, CONTAIN_FIT));
+  }
+}
+
+const STAMP_SHAPES = {
+  dot: new SquareModuleShape(),
+  cornerFrame: new SquareCornerFrameShape(),
+  cornerCenter: new SquareCornerCenterShape(),
+};
+
+function isLogoUsedFor(settings, property) {
+  return settings.hasLogo && settings.getSelected('logoUse')[property];
+}
+
 function isImageInDots(settings) {
-  return settings.hasLogo && settings.getSelected('logoUse').paintsDots;
+  return isLogoUsedFor(settings, 'paintsDots');
+}
+
+// Whether anything is drawn in the dot colour: not while the image paints the dots,
+// unless the colour shows through see-through parts of the image.
+function isDotColorUsed(settings) {
+  return !isImageInDots(settings)
+    || (settings.getSelected('logoUse').showsDotColorThroughImage && settings.logo.hasTransparency);
 }
 
 // ---------- Frames ----------
@@ -1609,10 +1796,19 @@ class QrStyle {
     if (this.getForegroundColors().some((color) => getRelativeLuminance(color) > backgroundLuminance)) {
       return "Light-on-dark codes don't scan in some apps.";
     }
+    // Checked before contrast: an image too thin to cover its dot fails however dark it is.
+    const paintWarning = [
+      ...this.getPaints().map((paint) => paint.getScanWarning()),
+      ...[this.cornerFramePaint, this.cornerCenterPaint].map((paint) => paint.getCornerScanWarning()),
+    ].find(Boolean);
+    if (paintWarning) return paintWarning;
     const weakPaint = this.getPaints().find((paint) => paint.getContrast(background) < MIN_SCAN_CONTRAST);
     if (weakPaint) return weakPaint.getLowContrastWarning();
     if (this.margin < 2) return 'Margins under 2 can fail to scan on busy backgrounds.';
-    return [this.cornerFrameShape, this.cornerCenterShape].map((shape) => shape.getScanWarning()).find(Boolean) ?? '';
+    return [
+      ...[this.cornerFrameShape, this.cornerCenterShape].map((shape) => shape.getScanWarning()),
+      ...this.getPaints().map((paint) => paint.getTestReminder()),
+    ].find(Boolean) ?? '';
   }
 }
 
@@ -2517,12 +2713,18 @@ class QrApp {
 
   onStyleChange() {
     this.updateErrorCorrectionLock();
+    this.updateSwapButton();
     this.queueRender();
   }
 
   // Only on upload: switching how the image is used keeps the colours the user has.
   applyLogoUseStyle() {
     if (this.logo) this.settings.setState(this.settings.getSelected('logoUse').createStyleChanges(this.logo));
+  }
+
+  // Swapping needs a dot colour to trade with the background.
+  updateSwapButton() {
+    this.elements.swapColors.hidden = !isDotColorUsed(this.settings);
   }
 
   // Non-null only while the logo is drawn in the middle of the code.
@@ -2581,6 +2783,7 @@ class QrApp {
     this.settings.setLogo(logo);
     this.applyLogoUseStyle();
     this.updateErrorCorrectionLock();
+    this.updateSwapButton();
     this.picker.setSuggestions(logo?.palette ?? []);
     this.render();
   }
@@ -2589,8 +2792,9 @@ class QrApp {
     const settings = this.settings;
     const basePaint = new Paint(settings.getSelected('fill'), settings.get('dots'), settings.get('dotsEnd'), settings.get('angle'));
     const background = new BackgroundPaint(settings.get('background'));
+    const logoUse = settings.getSelected('logoUse');
     const dotPaint = this.logo
-      ? settings.getSelected('logoUse').createDotPaint(basePaint, this.logo, {
+      ? logoUse.createDotPaint(basePaint, this.logo, {
         backgroundColor: background.getEffectiveColor(),
         // The dot colour shows through the image's see-through parts, so it carries over between uses.
         backdropColor: settings.get('dots'),
@@ -2600,14 +2804,17 @@ class QrApp {
     // The corner colour settings are hidden while a logo is set, so corners follow the dots then.
     const linked = settings.get('linkCorners') || Boolean(this.logo);
     const solid = new SolidFill();
+    const corners = settings.getSelected('cornerShapes');
+    const chosenShapes = { dot: settings.getSelected('dotShape'), cornerFrame: corners.frame, cornerCenter: corners.center };
+    const shapes = this.logo ? logoUse.createShapes(chosenShapes) : chosenShapes;
     return new QrStyle({
       dotPaint,
       cornerFramePaint: linked ? dotPaint : new Paint(solid, settings.get('cornerFrame')),
       cornerCenterPaint: linked ? dotPaint : new Paint(solid, settings.get('cornerCenter')),
       background,
-      dotShape: settings.getSelected('dotShape'),
-      cornerFrameShape: settings.getSelected('cornerShapes').frame,
-      cornerCenterShape: settings.getSelected('cornerShapes').center,
+      dotShape: shapes.dot,
+      cornerFrameShape: shapes.cornerFrame,
+      cornerCenterShape: shapes.cornerCenter,
       margin: settings.get('margin'),
       roundness: settings.get('roundness'),
       frame: settings.getSelected('frame'),
@@ -2767,7 +2974,7 @@ new QrApp({
       }),
     ]),
     new ControlSection('section-logo', [
-      new ChoiceControl('logoUse', 'Use the image', [new CenterLogoUse(), new FillLogoUse()], 'center'),
+      new ChoiceControl('logoUse', 'Use the image', [new CenterLogoUse(), new FillLogoUse(), new StampLogoUse()], 'center'),
       new RangeControl('logoDarken', 'Darken image', { min: 0, max: 90, step: 5, defaultValue: 0, unit: '%' }),
       new RangeControl('logoSize', 'Size', { min: 10, max: 30, step: 1, defaultValue: 22, unit: '%' }),
       new ChoiceControl('logoBacking', 'Backing', [
@@ -2791,14 +2998,15 @@ new QrApp({
   ],
   rules: [
     // Hidden, not reset: the values come back if the image stops painting the dots.
-    new ShowWhenRule(['dots'], (settings) => !isImageInDots(settings) || settings.logo.hasTransparency),
+    new ShowWhenRule(['dots'], isDotColorUsed),
     new ShowWhenRule(['fill'], (settings) => !isImageInDots(settings)),
     new ShowWhenRule(['dotsEnd'], (settings) => !isImageInDots(settings) && settings.getSelected('fill').hasEndColor),
     new ShowWhenRule(['angle'], (settings) => !isImageInDots(settings) && settings.getSelected('fill').hasAngle),
     new EnableWhenRule(['cornerFrame', 'cornerCenter'], (settings) => !settings.get('linkCorners')),
     // Hidden, not reset, so the corner colours come back when the logo is removed.
     new ShowWhenRule(['linkCorners', 'cornerFrame', 'cornerCenter'], (settings) => !settings.hasLogo),
-    new ShowWhenRule(['logoDarken'], isImageInDots),
+    new ShowWhenRule(['logoDarken'], (settings) => isLogoUsedFor(settings, 'recolorsImage')),
+    new ShowWhenRule(['dotShape', 'cornerShapes'], (settings) => !isLogoUsedFor(settings, 'replacesShapes')),
     new ShowWhenRule(['frameLabel'], (settings) => settings.getSelected('frame').hasLabel),
     new ShowWhenRule(['frameColor'], (settings) => settings.getSelected('frame').isVisible),
     new ShowWhenRule(['logoUse'], (settings) => settings.hasLogo),
