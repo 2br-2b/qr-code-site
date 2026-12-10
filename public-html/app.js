@@ -1715,16 +1715,96 @@ function downloadBlob(blob, filename) {
 // ---------- Controls ----------
 
 // A row of toggle buttons where exactly one item is selected. Items need a `label`.
+// Fills a chip button for one item.
+class BaseChipRenderer {
+  constructor() {
+    if (new.target === BaseChipRenderer) throw new TypeError('BaseChipRenderer is abstract');
+  }
+
+  // Class added to the chip row, for layouts that need more than a line of text.
+  get rowClass() {
+    return '';
+  }
+
+  fill(button, item) {
+    throw new Error('fill() not implemented');
+  }
+}
+
+class TextChipRenderer extends BaseChipRenderer {
+  fill(button, item) {
+    button.textContent = item.label;
+  }
+}
+
+const TEXT_CHIP_RENDERER = new TextChipRenderer();
+
+// A real sample code that shape pickers draw their previews from, so each option looks as it will in use.
+class ShapePreviewSample {
+  constructor() {
+    this.matrix = null;
+  }
+
+  // Built on first use and shared by every preview.
+  getMatrix() {
+    if (!this.matrix) {
+      const qr = qrcode(SHAPE_PREVIEW_VERSION, 'L');
+      qr.addData(SHAPE_PREVIEW_DATA, 'Byte');
+      qr.make();
+      this.matrix = new QrMatrix(qr, () => false);
+    }
+    return this.matrix;
+  }
+
+  // An <svg> showing `area` (in modules) of the given shapes, drawn in the text colour.
+  createSvg(area, shapes) {
+    const svg = document.createElementNS(SVG_NAMESPACE, 'svg');
+    svg.setAttribute('viewBox', `${area.x} ${area.y} ${area.width} ${area.height}`);
+    svg.setAttribute('aria-hidden', 'true');
+    for (const shape of shapes) {
+      const path = document.createElementNS(SVG_NAMESPACE, 'path');
+      path.setAttribute('fill', 'currentColor');
+      path.setAttribute('d', shape.buildPath(this.getMatrix()));
+      svg.append(path);
+    }
+    return svg;
+  }
+}
+
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+// A version 2 code is 25 modules.
+const SHAPE_PREVIEW_VERSION = 2;
+const SHAPE_PREVIEW_DATA = 'https://qr.theboxofwires.com';
+const SHAPE_PREVIEW_SAMPLE = new ShapePreviewSample();
+// Data modules clear of the finders and the alignment pattern, few enough that corners and joins show at chip size.
+const DOT_PREVIEW_AREA = new Rectangle(9, 9, 6, 6);
+// The top-left finder (7 modules) with half a module of breathing room.
+const CORNER_PREVIEW_AREA = new Rectangle(-0.5, -0.5, 8, 8);
+
+// Shows each dot shape drawn on a patch of real QR data, so people can compare before picking.
+class ModuleShapeChipRenderer extends BaseChipRenderer {
+  get rowClass() {
+    return 'previews';
+  }
+
+  fill(button, shape) {
+    const label = document.createElement('span');
+    label.textContent = shape.label;
+    button.append(SHAPE_PREVIEW_SAMPLE.createSvg(DOT_PREVIEW_AREA, [shape]), label);
+  }
+}
+
 class ChipGroup {
-  constructor(container, items, onSelect) {
+  constructor(container, items, onSelect, renderer = TEXT_CHIP_RENDERER) {
     this.items = items;
     this.onSelect = onSelect;
     this.selected = null;
     this.buttons = new Map();
+    if (renderer.rowClass) container.classList.add(renderer.rowClass);
     for (const item of items) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = item.label;
+      renderer.fill(button, item);
       button.addEventListener('click', () => this.select(item));
       this.buttons.set(item, button);
       container.append(button);
@@ -1813,15 +1893,16 @@ class BaseControl {
 }
 
 class ChoiceControl extends BaseControl {
-  constructor(key, label, options, defaultId) {
+  constructor(key, label, options, defaultId, { renderer = TEXT_CHIP_RENDERER } = {}) {
     super(key, label, defaultId);
     this.options = options;
+    this.renderer = renderer;
   }
 
   createContent() {
     const container = document.createElement('div');
     container.className = 'chips';
-    this.group = new ChipGroup(container, this.options, () => this.notify());
+    this.group = new ChipGroup(container, this.options, () => this.notify(), this.renderer);
     return container;
   }
 
@@ -1837,6 +1918,76 @@ class ChoiceControl extends BaseControl {
     const option = this.options.find((candidate) => candidate.id === id);
     if (option) this.group.select(option, { notify: false });
     this.updateCaption();
+  }
+}
+
+// Both corner parts picked together from a table: frames down the side, centres across the top,
+// each cell drawn as that pair will look.
+class CornerShapeControl extends BaseControl {
+  constructor(key, label, { frames, centers }) {
+    super(key, label, { frame: frames[0].id, center: centers[0].id });
+    this.frames = frames;
+    this.centers = centers;
+    this.cells = [];
+    this.selected = { frame: frames[0], center: centers[0] };
+  }
+
+  createContent() {
+    const table = document.createElement('div');
+    table.className = 'corner-table';
+    table.style.setProperty('--columns', this.centers.length);
+    table.append(this.createHeading('Frame \\ center', 'column'), ...this.centers.map((center) => this.createHeading(center.label, 'column')));
+    for (const frame of this.frames) {
+      table.append(this.createHeading(frame.label, 'row'));
+      for (const center of this.centers) table.append(this.createCell(frame, center));
+    }
+    return table;
+  }
+
+  // direction: 'column' above the cells or 'row' beside them.
+  createHeading(text, direction) {
+    const heading = document.createElement('span');
+    heading.className = `corner-heading ${direction}`;
+    heading.textContent = text;
+    return heading;
+  }
+
+  createCell(frame, center) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = `${frame.label} frame, ${center.label.toLowerCase()} center`;
+    button.append(SHAPE_PREVIEW_SAMPLE.createSvg(CORNER_PREVIEW_AREA, [frame, center]));
+    button.addEventListener('click', () => {
+      this.select(frame, center);
+      this.notify();
+    });
+    this.cells.push({ button, frame, center });
+    return button;
+  }
+
+  select(frame, center) {
+    this.selected = { frame, center };
+    for (const cell of this.cells) {
+      cell.button.setAttribute('aria-pressed', String(cell.frame === frame && cell.center === center));
+    }
+  }
+
+  getSelected() {
+    return this.selected;
+  }
+
+  getValue() {
+    return { frame: this.selected.frame.id, center: this.selected.center.id };
+  }
+
+  setValue({ frame, center }) {
+    const find = (options, id) => options.find((option) => option.id === id) ?? options[0];
+    this.select(find(this.frames, frame), find(this.centers, center));
+    this.updateCaption();
+  }
+
+  describeValue() {
+    return `${this.selected.frame.label} frame, ${this.selected.center.label.toLowerCase()} center`;
   }
 }
 
@@ -2455,8 +2606,8 @@ class QrApp {
       cornerCenterPaint: linked ? dotPaint : new Paint(solid, settings.get('cornerCenter')),
       background,
       dotShape: settings.getSelected('dotShape'),
-      cornerFrameShape: settings.getSelected('cornerFrameShape'),
-      cornerCenterShape: settings.getSelected('cornerCenterShape'),
+      cornerFrameShape: settings.getSelected('cornerShapes').frame,
+      cornerCenterShape: settings.getSelected('cornerShapes').center,
       margin: settings.get('margin'),
       roundness: settings.get('roundness'),
       frame: settings.getSelected('frame'),
@@ -2606,14 +2757,14 @@ new QrApp({
         new SquareModuleShape(), new RoundedModuleShape(), new ClassyModuleShape(),
         new DotModuleShape(), new SmallSquareModuleShape(), new DiamondModuleShape(),
         new VerticalBarModuleShape(), new HorizontalBarModuleShape(),
-      ], 'square'),
-      new ChoiceControl('cornerFrameShape', 'Corner frame', [
-        new SquareCornerFrameShape(), new RoundedCornerFrameShape(), new CircleCornerFrameShape(), new LeafCornerFrameShape(),
-      ], 'square'),
-      new ChoiceControl('cornerCenterShape', 'Corner center', [
-        new SquareCornerCenterShape(), new RoundedCornerCenterShape(), new CircleCornerCenterShape(),
-        new LeafCornerCenterShape(), new DiamondCornerCenterShape(),
-      ], 'square'),
+      ], 'square', { renderer: new ModuleShapeChipRenderer() }),
+      new CornerShapeControl('cornerShapes', 'Corners', {
+        frames: [new SquareCornerFrameShape(), new RoundedCornerFrameShape(), new CircleCornerFrameShape(), new LeafCornerFrameShape()],
+        centers: [
+          new SquareCornerCenterShape(), new RoundedCornerCenterShape(), new CircleCornerCenterShape(),
+          new LeafCornerCenterShape(), new DiamondCornerCenterShape(),
+        ],
+      }),
     ]),
     new ControlSection('section-logo', [
       new ChoiceControl('logoUse', 'Use the image', [new CenterLogoUse(), new FillLogoUse()], 'center'),

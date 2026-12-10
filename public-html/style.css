@@ -75,6 +75,70 @@ header h1 {
   color: var(--accent-fg);
 }
 
+/* Picture chips: a preview over its label, laid out as an even grid of tiles. */
+.chips.previews {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.chips.previews button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px 8px;
+  border-radius: 12px;
+  white-space: normal;
+  font-size: 0.8rem;
+}
+
+.chips.previews svg {
+  width: 52px;
+  height: 52px;
+}
+
+/* Frames down the side, centres across the top; --columns is the number of centres (set from JS). */
+.corner-table {
+  display: grid;
+  grid-template-columns: auto repeat(var(--columns), minmax(0, 64px));
+  justify-content: start;
+  gap: 6px;
+  align-items: center;
+}
+
+.corner-heading {
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.corner-heading.column { align-self: end; }
+.corner-heading.row { text-align: right; padding-right: 4px; }
+
+.corner-table button {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg);
+}
+
+.corner-table button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.corner-table svg {
+  width: 100%;
+  max-width: 36px;
+  height: auto;
+}
+
 /* Underlined tabs flush with the top of the form pane. */
 .tabs {
   display: flex;
